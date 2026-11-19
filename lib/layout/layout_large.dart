@@ -39,6 +39,7 @@ import '../pages/indent_approval/indent_approval_page.dart';
 import '../pages/stock_transfer/stock_transfer_page.dart';
 import '../pages/issue_manager/issue_manager_page.dart';
 import '../pages/material_return/material_return_page.dart';
+import '../pages/gate_entry/gate_entry_page.dart';
 import '../pages/user_management_page.dart';
 import '../services/auth_service.dart';
 import 'widgets/master_nav_item.dart';
@@ -311,12 +312,9 @@ class LargeScreenLayout extends StatelessWidget {
           icon: Icons.local_shipping_outlined,
         );
 
-      // Material Inward
+      // Material Inward (Core operational modules)
       case 'Gate Entry Manager':
-        return const TransactionPlaceholderPage(
-          title: 'Gate Entry Manager',
-          icon: Icons.sensor_door_outlined,
-        );
+        return const GateEntryPage();
       case 'Material Receipt':
         return const TransactionPlaceholderPage(
           title: 'Material Receipt',
@@ -327,11 +325,15 @@ class LargeScreenLayout extends StatelessWidget {
           title: 'Inter Company Inward',
           icon: Icons.sync_alt_outlined,
         );
+
+      // Material Inspection (Standalone Transaction Module)
       case 'Material Inspection':
         return const TransactionPlaceholderPage(
           title: 'Material Inspection',
           icon: Icons.verified_outlined,
         );
+
+      // Party Payment (Standalone Transaction Module)
       case 'Party Payment':
         return const TransactionPlaceholderPage(
           title: 'Party Payment',

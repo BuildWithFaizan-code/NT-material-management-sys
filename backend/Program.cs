@@ -295,6 +295,8 @@ builder.Services.AddScoped<IIssueManagerRepository, IssueManagerRepository>();
 builder.Services.AddScoped<IIssueManagerService, IssueManagerService>();
 builder.Services.AddScoped<IMaterialReturnRepository, MaterialReturnRepository>();
 builder.Services.AddScoped<IMaterialReturnService, MaterialReturnService>();
+builder.Services.AddScoped<IGateEntryRepository, GateEntryRepository>();
+builder.Services.AddScoped<IGateEntryService, GateEntryService>();
 
 var app = builder.Build();
 

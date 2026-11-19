@@ -157,7 +157,7 @@ const List<TransactionSubSection> transactionSubSections = [
     ],
   ),
 
-  // Material Inward
+  // Material Inward (Core operational modules only)
   TransactionSubSection(
     sectionTitle: 'Material Inward',
     sectionIcon: Icons.login_outlined,
@@ -174,10 +174,24 @@ const List<TransactionSubSection> transactionSubSections = [
         title: 'Inter Company Inward',
         icon: Icons.sync_alt_outlined,
       ),
+    ],
+  ),
+
+  // Material Inspection (Standalone Transaction Module)
+  TransactionSubSection(
+    sectionTitle: null,
+    items: [
       TransactionMenuEntry(
         title: 'Material Inspection',
         icon: Icons.verified_outlined,
       ),
+    ],
+  ),
+
+  // Party Payment (Standalone Transaction Module)
+  TransactionSubSection(
+    sectionTitle: null,
+    items: [
       TransactionMenuEntry(
         title: 'Party Payment',
         icon: Icons.paid_outlined,

@@ -65,6 +65,14 @@ class App extends StatelessWidget {
               layoutState.setTransactionSubItem('Quotation Manager');
               return homeWidget;
             },
+            '/material-inspection': (context) {
+              layoutState.setTransactionSubItem('Material Inspection');
+              return homeWidget;
+            },
+            '/party-payment': (context) {
+              layoutState.setTransactionSubItem('Party Payment');
+              return homeWidget;
+            },
             '/sub-department-master': (context) => const SubDepartmentMasterPage(),
             '/head-master': (context) => const HeadMasterPage(),
           },
@@ -76,6 +84,14 @@ class App extends StatelessWidget {
             }
             if (name == 'quotationmanager' || name == 'quotation-manager' || name == 'quotation') {
               layoutState.setTransactionSubItem('Quotation Manager');
+              return MaterialPageRoute(builder: (_) => homeWidget);
+            }
+            if (name == 'materialinspection' || name == 'material-inspection' || name == 'inspection') {
+              layoutState.setTransactionSubItem('Material Inspection');
+              return MaterialPageRoute(builder: (_) => homeWidget);
+            }
+            if (name == 'partypayment' || name == 'party-payment' || name == 'payment') {
+              layoutState.setTransactionSubItem('Party Payment');
               return MaterialPageRoute(builder: (_) => homeWidget);
             }
             return null;
