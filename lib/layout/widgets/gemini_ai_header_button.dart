@@ -86,10 +86,10 @@ class _GeminiAiHeaderButtonState extends State<GeminiAiHeaderButton>
                     boxShadow: [
                       BoxShadow(
                         color: isOpen
-                            ? const Color(0xFF9B72CB).withOpacity(0.4)
+                            ? const Color(0xFF9B72CB).withValues(alpha: 0.4)
                             : (_isHovered
-                                ? const Color(0xFF4285F4).withOpacity(0.25)
-                                : Colors.black.withOpacity(0.04)),
+                                ? const Color(0xFF4285F4).withValues(alpha: 0.25)
+                                : Colors.black.withValues(alpha: 0.04)),
                         blurRadius: isOpen || _isHovered ? 12 : 4,
                         offset: const Offset(0, 2),
                       ),
@@ -144,7 +144,7 @@ class _GeminiAiHeaderButtonState extends State<GeminiAiHeaderButton>
                               color: (isOpen
                                       ? const Color(0xFF34D399)
                                       : const Color(0xFF818CF8))
-                                  .withOpacity(0.8),
+                                  .withValues(alpha: 0.8),
                               blurRadius: 4,
                               spreadRadius: 1,
                             ),

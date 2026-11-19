@@ -35,7 +35,6 @@ class _GradeMasterPageState extends State<GradeMasterPage> {
   final FocusNode _codeFocusNode = FocusNode();
 
   // Duplicate-value error hover tooltip state
-  String? _duplicateErrorMessage;
   final GlobalKey _saveButtonKey = GlobalKey();
 
   // Search state (Focus-Isolated)
@@ -129,7 +128,6 @@ class _GradeMasterPageState extends State<GradeMasterPage> {
       _codeCtrl.clear();
       _selectedRowSrl = null;
       _saveStatus = ButtonStatus.idle;
-      _duplicateErrorMessage = null;
     });
     _service.getNextGradeSrl().then((nextSrl) {
       if (mounted) {
@@ -145,7 +143,6 @@ class _GradeMasterPageState extends State<GradeMasterPage> {
       _codeCtrl.text = item.gradeCode;
       _selectedRowSrl = item.gradeSrl;
       _saveStatus = ButtonStatus.idle;
-      _duplicateErrorMessage = null;
     });
     _codeFocusNode.requestFocus();
   }
@@ -153,7 +150,6 @@ class _GradeMasterPageState extends State<GradeMasterPage> {
   /// Shows a floating tooltip-style error anchored to the Save button.
   void _showDuplicateHoverError(String message) {
     setState(() {
-      _duplicateErrorMessage = message;
       _saveStatus = ButtonStatus.error;
     });
 
@@ -228,7 +224,6 @@ class _GradeMasterPageState extends State<GradeMasterPage> {
           entry.remove();
           if (mounted) {
             setState(() {
-              _duplicateErrorMessage = null;
               _saveStatus = ButtonStatus.idle;
             });
           }
@@ -239,7 +234,6 @@ class _GradeMasterPageState extends State<GradeMasterPage> {
       Future.delayed(const Duration(milliseconds: 2800), () {
         if (mounted) {
           setState(() {
-            _duplicateErrorMessage = null;
             _saveStatus = ButtonStatus.idle;
           });
         }

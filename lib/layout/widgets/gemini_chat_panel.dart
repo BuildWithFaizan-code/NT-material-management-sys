@@ -200,7 +200,7 @@ class _GeminiChatPanelState extends State<GeminiChatPanel>
               GestureDetector(
                 onTap: () => layoutState?.setAiPanelOpen(false),
                 child: Container(
-                  color: Colors.black.withOpacity(0.35 * _fadeAnim.value),
+                  color: Colors.black.withValues(alpha: 0.35 * _fadeAnim.value),
                 ),
               ),
 
@@ -226,12 +226,12 @@ class _GeminiChatPanelState extends State<GeminiChatPanel>
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF4285F4).withOpacity(0.12),
+                          color: const Color(0xFF4285F4).withValues(alpha: 0.12),
                           blurRadius: 32,
                           offset: const Offset(-8, 0),
                         ),
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.08),
+                          color: Colors.black.withValues(alpha: 0.08),
                           blurRadius: 16,
                           offset: const Offset(-4, 0),
                         ),
@@ -286,7 +286,7 @@ class _GeminiChatPanelState extends State<GeminiChatPanel>
               ),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF9B72CB).withOpacity(0.35),
+                  color: const Color(0xFF9B72CB).withValues(alpha: 0.35),
                   blurRadius: 8,
                   offset: const Offset(0, 2),
                 ),
@@ -534,7 +534,7 @@ class _GeminiChatPanelState extends State<GeminiChatPanel>
                   border: Border.all(color: const Color(0xFFE2E8F0)),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withOpacity(0.02),
+                      color: Colors.black.withValues(alpha: 0.02),
                       blurRadius: 4,
                       offset: const Offset(0, 1),
                     ),
@@ -648,7 +648,7 @@ class _GeminiChatPanelState extends State<GeminiChatPanel>
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.03),
+                    color: Colors.black.withValues(alpha: 0.03),
                     blurRadius: 4,
                     offset: const Offset(0, 1),
                   ),
@@ -905,7 +905,7 @@ class _GeminiChatPanelState extends State<GeminiChatPanel>
           boxShadow: _focusNode.hasFocus
               ? [
                   BoxShadow(
-                    color: const Color(0xFF9B72CB).withOpacity(0.18),
+                    color: const Color(0xFF9B72CB).withValues(alpha: 0.18),
                     blurRadius: 8,
                     offset: const Offset(0, 1),
                   ),
