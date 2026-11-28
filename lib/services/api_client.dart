@@ -70,19 +70,27 @@ class ApiClient {
   }
 
   /// Sends a POST request
-  Future<http.Response> post(String url, {Map<String, String>? headers, Object? body}) async {
+  Future<http.Response> post(
+    String url, {
+    Map<String, String>? headers,
+    Object? body,
+    bool skipAuthRetry = false,
+  }) async {
     final uri = Uri.parse(url);
     debugPrint('[API POST] $uri');
-    return _sendWithRetry(() async {
-      final token = await TokenStorageService.instance.getAccessToken();
-      return _client
-          .post(
-            uri,
-            headers: _buildHeaders(headers, token),
-            body: body is String ? body : (body != null ? jsonEncode(body) : null),
-          )
-          .timeout(_timeout);
-    });
+    return _sendWithRetry(
+      () async {
+        final token = await TokenStorageService.instance.getAccessToken();
+        return _client
+            .post(
+              uri,
+              headers: _buildHeaders(headers, token),
+              body: body is String ? body : (body != null ? jsonEncode(body) : null),
+            )
+            .timeout(_timeout);
+      },
+      skipAuthRetry: skipAuthRetry,
+    );
   }
 
   /// Sends a PUT request
@@ -136,11 +144,18 @@ class ApiClient {
   }
 
   /// Handles 401 interception, silent refresh token rotation, and single retry
-  Future<http.Response> _sendWithRetry(Future<http.Response> Function() requestFn) async {
+  Future<http.Response> _sendWithRetry(
+    Future<http.Response> Function() requestFn, {
+    bool skipAuthRetry = false,
+  }) async {
     try {
       var response = await requestFn();
 
       if (response.statusCode == 401) {
+        if (skipAuthRetry) {
+          return response;
+        }
+
         // Avoid recursive refreshing
         if (_isRefreshing) {
           _notifySessionExpired();

@@ -299,6 +299,8 @@ builder.Services.AddScoped<IMaterialReturnService, MaterialReturnService>();
 builder.Services.AddScoped<IAiService, AiService>();
 builder.Services.AddScoped<IGateEntryRepository, GateEntryRepository>();
 builder.Services.AddScoped<IGateEntryService, GateEntryService>();
+builder.Services.AddScoped<IMaterialReceiptRepository, MaterialReceiptRepository>();
+builder.Services.AddScoped<IMaterialReceiptService, MaterialReceiptService>();
 
 var app = builder.Build();
 

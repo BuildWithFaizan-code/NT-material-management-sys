@@ -15,7 +15,8 @@ namespace MMSERP.Api.Services
         private readonly ILogger<AuthService> _logger;
         private readonly byte[] _jwtKeyBytes;
         private const int AccessTokenLifetimeMinutes = 15;
-        private const int RefreshTokenLifetimeDays = 7;
+        private const int DefaultRefreshTokenLifetimeDays = 1;
+        private const int RememberMeRefreshTokenLifetimeDays = 30;
         private const int MfaChallengeLifetimeMinutes = 5;
 
         public AuthService(IAuthRepository authRepository, IConfiguration configuration, ILogger<AuthService> logger)
@@ -177,7 +178,8 @@ namespace MMSERP.Api.Services
                     MustChangePassword: user.MustChangePassword,
                     RequiresMfa: true,
                     MfaChallengeToken: challengeToken,
-                    User: userInfo
+                    User: userInfo,
+                    IsPersistent: request.RememberMe
                 ), "MFA authentication required.");
             }
 
@@ -185,6 +187,9 @@ namespace MMSERP.Api.Services
             var accessToken = GenerateJwtToken(user);
             var rawRefreshToken = GenerateSecureToken();
             var tokenHash = HashToken(rawRefreshToken);
+            var refreshLifetimeDays = request.RememberMe
+                ? RememberMeRefreshTokenLifetimeDays
+                : DefaultRefreshTokenLifetimeDays;
 
             var refreshToken = new RefreshToken
             {
@@ -193,7 +198,7 @@ namespace MMSERP.Api.Services
                 DeviceInfo = request.DeviceInfo,
                 IpAddress = ipAddress,
                 IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(RefreshTokenLifetimeDays)
+                ExpiresAt = DateTime.UtcNow.AddDays(refreshLifetimeDays)
             };
 
             await _authRepository.CreateRefreshTokenAsync(refreshToken);
@@ -215,7 +220,8 @@ namespace MMSERP.Api.Services
                 MustChangePassword: user.MustChangePassword,
                 RequiresMfa: false,
                 MfaChallengeToken: null,
-                User: userInfo
+                User: userInfo,
+                IsPersistent: request.RememberMe
             ), "Login successful.");
         }
 
@@ -274,6 +280,10 @@ namespace MMSERP.Api.Services
             var newAccessToken = GenerateJwtToken(user);
             var newRawRefreshToken = GenerateSecureToken();
             var newTokenHash = HashToken(newRawRefreshToken);
+            var isPersistent = (storedToken.ExpiresAt - storedToken.IssuedAt).TotalDays > 7;
+            var refreshLifetimeDays = isPersistent
+                ? RememberMeRefreshTokenLifetimeDays
+                : DefaultRefreshTokenLifetimeDays;
 
             var newRefreshToken = new RefreshToken
             {
@@ -282,7 +292,7 @@ namespace MMSERP.Api.Services
                 DeviceInfo = deviceInfo ?? storedToken.DeviceInfo,
                 IpAddress = ipAddress,
                 IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(RefreshTokenLifetimeDays)
+                ExpiresAt = DateTime.UtcNow.AddDays(refreshLifetimeDays)
             };
 
             var newTokenId = await _authRepository.CreateRefreshTokenAsync(newRefreshToken);
@@ -309,7 +319,8 @@ namespace MMSERP.Api.Services
                 MustChangePassword: user.MustChangePassword,
                 RequiresMfa: false,
                 MfaChallengeToken: null,
-                User: userInfo
+                User: userInfo,
+                IsPersistent: isPersistent
             ), "Token refreshed successfully.");
         }
 
@@ -540,6 +551,9 @@ namespace MMSERP.Api.Services
             var accessToken = GenerateJwtToken(user);
             var rawRefreshToken = GenerateSecureToken();
             var tokenHash = HashToken(rawRefreshToken);
+            var refreshLifetimeDays = request.RememberMe
+                ? RememberMeRefreshTokenLifetimeDays
+                : DefaultRefreshTokenLifetimeDays;
 
             var refreshToken = new RefreshToken
             {
@@ -548,7 +562,7 @@ namespace MMSERP.Api.Services
                 DeviceInfo = request.DeviceInfo,
                 IpAddress = ipAddress,
                 IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(RefreshTokenLifetimeDays)
+                ExpiresAt = DateTime.UtcNow.AddDays(refreshLifetimeDays)
             };
 
             await _authRepository.CreateRefreshTokenAsync(refreshToken);
@@ -572,7 +586,8 @@ namespace MMSERP.Api.Services
                 MustChangePassword: user.MustChangePassword,
                 RequiresMfa: false,
                 MfaChallengeToken: null,
-                User: userInfo
+                User: userInfo,
+                IsPersistent: request.RememberMe
             ), "MFA login successful.");
         }
 

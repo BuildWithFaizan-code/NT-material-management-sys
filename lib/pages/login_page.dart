@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lottie/lottie.dart';
 import '../design/app_colors.dart';
@@ -64,29 +65,42 @@ class _LoginPageState extends State<LoginPage> {
     final username = _usernameController.text.trim();
     final password = _passwordController.text;
 
-    final result = await AuthService.instance.login(username, password);
-
-    if (!mounted) return;
-
-    setState(() {
-      _isLoading = false;
-    });
+    final result = await AuthService.instance.login(
+      username,
+      password,
+      rememberMe: _rememberMe,
+    );
 
     if (!result.success) {
+      // Cancel pending autofill save prompt on failed login
+      TextInput.finishAutofillContext(shouldSave: false);
+      if (!mounted) return;
       setState(() {
+        _isLoading = false;
         _errorMessage = result.message;
       });
       return;
     }
 
     if (result.requiresMfa && result.mfaChallengeToken != null) {
+      if (!mounted) return;
       setState(() {
+        _isLoading = false;
         _isMfaStep = true;
         _mfaChallengeToken = result.mfaChallengeToken;
         _errorMessage = null;
       });
       return;
     }
+
+    // Trigger browser / OS "Save Password" prompt before navigating away
+    TextInput.finishAutofillContext(shouldSave: true);
+
+    if (!mounted) return;
+
+    setState(() {
+      _isLoading = false;
+    });
 
     if (result.mustChangePassword) {
       setState(() {
@@ -111,20 +125,30 @@ class _LoginPageState extends State<LoginPage> {
       _errorMessage = null;
     });
 
-    final result = await AuthService.instance.verifyMfaLogin(_mfaChallengeToken!, code);
+    final result = await AuthService.instance.verifyMfaLogin(
+      _mfaChallengeToken!,
+      code,
+      rememberMe: _rememberMe,
+    );
+
+    if (!result.success) {
+      TextInput.finishAutofillContext(shouldSave: false);
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = result.message;
+      });
+      return;
+    }
+
+    // Trigger browser / OS "Save Password" prompt once MFA login completes
+    TextInput.finishAutofillContext(shouldSave: true);
 
     if (!mounted) return;
 
     setState(() {
       _isLoading = false;
     });
-
-    if (!result.success) {
-      setState(() {
-        _errorMessage = result.message;
-      });
-      return;
-    }
 
     if (result.mustChangePassword) {
       setState(() {
@@ -908,9 +932,11 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Widget _buildLoginView() {
-    return Form(
-      key: _formKey,
-      child: Column(
+    return AutofillGroup(
+      onDisposeAction: AutofillContextAction.commit,
+      child: Form(
+        key: _formKey,
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -977,6 +1003,8 @@ class _LoginPageState extends State<LoginPage> {
           const SizedBox(height: 7),
           TextFormField(
             controller: _usernameController,
+            autofillHints: const [AutofillHints.username, AutofillHints.email],
+            keyboardType: TextInputType.emailAddress,
             textInputAction: TextInputAction.next,
             style: GoogleFonts.plusJakartaSans(
               fontSize: 13.5,
@@ -1033,6 +1061,7 @@ class _LoginPageState extends State<LoginPage> {
           const SizedBox(height: 7),
           TextFormField(
             controller: _passwordController,
+            autofillHints: const [AutofillHints.password],
             obscureText: _obscurePassword,
             textInputAction: TextInputAction.done,
             onFieldSubmitted: (_) => _handleLogin(),
@@ -1137,6 +1166,7 @@ class _LoginPageState extends State<LoginPage> {
                     onPressed: _isLoading
                         ? null
                         : () {
+                            TextInput.finishAutofillContext(shouldSave: false);
                             _usernameController.clear();
                             _passwordController.clear();
                             if (_errorMessage != null) {
@@ -1268,6 +1298,7 @@ class _LoginPageState extends State<LoginPage> {
             ],
           ),
         ],
+      ),
       ),
     );
   }

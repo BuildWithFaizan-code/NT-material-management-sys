@@ -40,6 +40,7 @@ import '../pages/stock_transfer/stock_transfer_page.dart';
 import '../pages/issue_manager/issue_manager_page.dart';
 import '../pages/material_return/material_return_page.dart';
 import '../pages/gate_entry/gate_entry_page.dart';
+import '../pages/material_receipt/material_receipt_book_selection_page.dart';
 import '../pages/user_management_page.dart';
 import '../services/auth_service.dart';
 import 'widgets/master_nav_item.dart';
@@ -320,10 +321,7 @@ class LargeScreenLayout extends StatelessWidget {
       case 'Gate Entry Manager':
         return const GateEntryPage();
       case 'Material Receipt':
-        return const TransactionPlaceholderPage(
-          title: 'Material Receipt',
-          icon: Icons.receipt_outlined,
-        );
+        return const MaterialReceiptBookSelectionPage();
       case 'Inter Company Inward':
         return const TransactionPlaceholderPage(
           title: 'Inter Company Inward',

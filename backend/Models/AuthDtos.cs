@@ -3,7 +3,8 @@ namespace MMSERP.Api.Models
     public record LoginRequest(
         string Username,
         string Password,
-        string? DeviceInfo = null
+        string? DeviceInfo = null,
+        bool RememberMe = true
     );
 
     public record UserInfoDto(
@@ -20,7 +21,8 @@ namespace MMSERP.Api.Models
         bool MustChangePassword,
         bool RequiresMfa,
         string? MfaChallengeToken,
-        UserInfoDto? User
+        UserInfoDto? User,
+        bool IsPersistent = true
     );
 
     public record RegisterUserRequest(
@@ -61,6 +63,7 @@ namespace MMSERP.Api.Models
     public record MfaLoginRequest(
         string ChallengeToken,
         string Code,
-        string? DeviceInfo = null
+        string? DeviceInfo = null,
+        bool RememberMe = true
     );
 }

@@ -36,36 +36,34 @@ namespace MMSERP.Api.Controllers
                 && string.Equals(platform.ToString(), "web", StringComparison.OrdinalIgnoreCase);
         }
 
-        private void SetRefreshTokenCookie(string rawRefreshToken, DateTime expiresAt)
+        private CookieOptions BuildRefreshCookieOptions(DateTime? expiresAt)
         {
-            var isCrossOrigin = Request.Headers.TryGetValue("Origin", out var origin)
-                && !origin.ToString().Contains(Request.Host.Host, StringComparison.OrdinalIgnoreCase);
+            var effectiveHost = Request.Headers.TryGetValue("X-Forwarded-Host", out var forwardedHost)
+                && !string.IsNullOrWhiteSpace(forwardedHost)
+                ? forwardedHost.ToString()
+                : Request.Host.Host;
 
-            var cookieOptions = new CookieOptions
+            var isCrossOrigin = Request.Headers.TryGetValue("Origin", out var origin)
+                && !origin.ToString().Contains(effectiveHost, StringComparison.OrdinalIgnoreCase);
+
+            return new CookieOptions
             {
                 HttpOnly = true,
                 Secure = true, // Required for HttpOnly and SameSite=None
-                SameSite = isCrossOrigin ? SameSiteMode.None : SameSiteMode.Strict,
-                Expires = expiresAt,
+                SameSite = isCrossOrigin ? SameSiteMode.None : SameSiteMode.Lax,
+                Expires = expiresAt, // null produces a session-only browser cookie; non-null persists to disk
                 Path = "/api/auth"
             };
-            Response.Cookies.Append(RefreshCookieName, rawRefreshToken, cookieOptions);
+        }
+
+        private void SetRefreshTokenCookie(string rawRefreshToken, DateTime? expiresAt)
+        {
+            Response.Cookies.Append(RefreshCookieName, rawRefreshToken, BuildRefreshCookieOptions(expiresAt));
         }
 
         private void ClearRefreshTokenCookie()
         {
-            var isCrossOrigin = Request.Headers.TryGetValue("Origin", out var origin)
-                && !origin.ToString().Contains(Request.Host.Host, StringComparison.OrdinalIgnoreCase);
-
-            var cookieOptions = new CookieOptions
-            {
-                HttpOnly = true,
-                Secure = true,
-                SameSite = isCrossOrigin ? SameSiteMode.None : SameSiteMode.Strict,
-                Expires = DateTime.UtcNow.AddDays(-1),
-                Path = "/api/auth"
-            };
-            Response.Cookies.Append(RefreshCookieName, string.Empty, cookieOptions);
+            Response.Cookies.Append(RefreshCookieName, string.Empty, BuildRefreshCookieOptions(DateTime.UtcNow.AddDays(-1)));
         }
 
         /// <summary>
@@ -94,7 +92,8 @@ namespace MMSERP.Api.Controllers
             // If web client, deliver refresh token via HttpOnly cookie and strip from response body
             if (IsWebClient() && !string.IsNullOrEmpty(result.Data.RefreshToken))
             {
-                SetRefreshTokenCookie(result.Data.RefreshToken, DateTime.UtcNow.AddDays(7));
+                DateTime? cookieExpires = result.Data.IsPersistent ? DateTime.UtcNow.AddDays(30) : null;
+                SetRefreshTokenCookie(result.Data.RefreshToken, cookieExpires);
                 var webResponseData = result.Data with { RefreshToken = null };
                 return Ok(ApiResponse<LoginResponse>.Ok(webResponseData, result.Message));
             }
@@ -150,10 +149,11 @@ namespace MMSERP.Api.Controllers
                 return Unauthorized(result);
             }
 
-            // Set rotated cookie
+            // Set rotated cookie preserving persistent vs session-only behavior
             if (!string.IsNullOrEmpty(result.Data.RefreshToken))
             {
-                SetRefreshTokenCookie(result.Data.RefreshToken, DateTime.UtcNow.AddDays(7));
+                DateTime? cookieExpires = result.Data.IsPersistent ? DateTime.UtcNow.AddDays(30) : null;
+                SetRefreshTokenCookie(result.Data.RefreshToken, cookieExpires);
             }
 
             var webData = result.Data with { RefreshToken = null };
@@ -297,7 +297,8 @@ namespace MMSERP.Api.Controllers
 
             if (IsWebClient() && !string.IsNullOrEmpty(result.Data.RefreshToken))
             {
-                SetRefreshTokenCookie(result.Data.RefreshToken, DateTime.UtcNow.AddDays(7));
+                DateTime? cookieExpires = result.Data.IsPersistent ? DateTime.UtcNow.AddDays(30) : null;
+                SetRefreshTokenCookie(result.Data.RefreshToken, cookieExpires);
                 var webResponseData = result.Data with { RefreshToken = null };
                 return Ok(ApiResponse<LoginResponse>.Ok(webResponseData, result.Message));
             }

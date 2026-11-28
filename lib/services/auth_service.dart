@@ -58,6 +58,7 @@ class AuthService extends ChangeNotifier {
   bool _isInitialized = false;
   bool _isLoggedIn = false;
   bool _mustChangePassword = false;
+  bool _persistSession = true;
   UserInfo? _currentUser;
   MyPermissions? _myPermissions;
 
@@ -111,11 +112,27 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  static bool _isJwtExpired(String token) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return true;
+      final normalized = base64Url.normalize(parts[1]);
+      final payloadString = utf8.decode(base64Url.decode(normalized));
+      final Map<String, dynamic> payload = jsonDecode(payloadString);
+      final exp = payload['exp'];
+      if (exp is! num) return true;
+      final expiry = DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000, isUtc: true);
+      return DateTime.now().toUtc().isAfter(expiry.subtract(const Duration(seconds: 30)));
+    } catch (_) {
+      return true;
+    }
+  }
+
   String get _authBaseUrl => '${ApiConfig.baseUrl}/auth';
 
   /// Initializes session state at app startup.
   /// On Web: silently queries /api/auth/refresh-web to check for valid HttpOnly cookie.
-  /// On Native: checks secure storage for stored access and refresh tokens.
+  /// On Native: checks secure storage for stored access token; if missing/expired, attempts silentRefresh().
   Future<void> initialize() async {
     if (_isInitialized) return;
 
@@ -129,10 +146,23 @@ class AuthService extends ChangeNotifier {
         }
       } else {
         final token = await TokenStorageService.instance.getAccessToken();
-        if (token != null && token.isNotEmpty) {
+        if (token != null && token.isNotEmpty && !_isJwtExpired(token)) {
           _isLoggedIn = true;
           _currentUser ??= _parseUserFromJwt(token);
           await refreshPermissions();
+        } else {
+          // Access token is missing or expired: try silent refresh using stored refresh token
+          final refreshed = await silentRefresh();
+          if (refreshed) {
+            _isLoggedIn = true;
+            final newToken = await TokenStorageService.instance.getAccessToken();
+            if (newToken != null && newToken.isNotEmpty) {
+              _currentUser ??= _parseUserFromJwt(newToken);
+            }
+            await refreshPermissions();
+          } else {
+            await TokenStorageService.instance.clearTokens();
+          }
         }
       }
     } catch (_) {
@@ -144,7 +174,12 @@ class AuthService extends ChangeNotifier {
   }
 
   /// Authenticates user with username & password.
-  Future<LoginResult> login(String username, String password, {String? deviceInfo}) async {
+  Future<LoginResult> login(
+    String username,
+    String password, {
+    String? deviceInfo,
+    bool rememberMe = true,
+  }) async {
     try {
       final response = await ApiClient.instance.post(
         '$_authBaseUrl/login',
@@ -152,7 +187,9 @@ class AuthService extends ChangeNotifier {
           'username': username.trim(),
           'password': password,
           'deviceInfo': deviceInfo ?? (kIsWeb ? 'Web Browser' : defaultTargetPlatform.name),
+          'rememberMe': rememberMe,
         },
+        skipAuthRetry: true,
       );
 
       final body = ApiClient.instance.decodeResponse(response);
@@ -178,15 +215,20 @@ class AuthService extends ChangeNotifier {
       final accessToken = data['accessToken'] as String?;
       final refreshToken = data['refreshToken'] as String?;
       final mustChange = data['mustChangePassword'] as bool? ?? false;
+      final isPersistent = data['isPersistent'] as bool? ?? rememberMe;
 
       if (accessToken != null) {
+        _persistSession = isPersistent;
         await TokenStorageService.instance.saveTokens(
           accessToken: accessToken,
           refreshToken: refreshToken,
+          persist: isPersistent,
         );
 
         if (data['user'] != null) {
           _currentUser = UserInfo.fromJson(data['user'] as Map<String, dynamic>);
+        } else {
+          _currentUser = _parseUserFromJwt(accessToken);
         }
 
         _mustChangePassword = mustChange;
@@ -209,7 +251,12 @@ class AuthService extends ChangeNotifier {
   }
 
   /// Second-step verification for MFA challenge during login.
-  Future<LoginResult> verifyMfaLogin(String challengeToken, String code, {String? deviceInfo}) async {
+  Future<LoginResult> verifyMfaLogin(
+    String challengeToken,
+    String code, {
+    String? deviceInfo,
+    bool rememberMe = true,
+  }) async {
     try {
       final response = await ApiClient.instance.post(
         '$_authBaseUrl/mfa/login',
@@ -217,7 +264,9 @@ class AuthService extends ChangeNotifier {
           'challengeToken': challengeToken,
           'code': code.trim(),
           'deviceInfo': deviceInfo ?? (kIsWeb ? 'Web Browser' : defaultTargetPlatform.name),
+          'rememberMe': rememberMe,
         },
+        skipAuthRetry: true,
       );
 
       final body = ApiClient.instance.decodeResponse(response);
@@ -232,15 +281,20 @@ class AuthService extends ChangeNotifier {
       final accessToken = data['accessToken'] as String?;
       final refreshToken = data['refreshToken'] as String?;
       final mustChange = data['mustChangePassword'] as bool? ?? false;
+      final isPersistent = data['isPersistent'] as bool? ?? rememberMe;
 
       if (accessToken != null) {
+        _persistSession = isPersistent;
         await TokenStorageService.instance.saveTokens(
           accessToken: accessToken,
           refreshToken: refreshToken,
+          persist: isPersistent,
         );
 
         if (data['user'] != null) {
           _currentUser = UserInfo.fromJson(data['user'] as Map<String, dynamic>);
+        } else {
+          _currentUser = _parseUserFromJwt(accessToken);
         }
 
         _mustChangePassword = mustChange;
@@ -268,17 +322,29 @@ class AuthService extends ChangeNotifier {
   Future<bool> silentRefresh() async {
     try {
       if (kIsWeb) {
-        final response = await ApiClient.instance.post('$_authBaseUrl/refresh-web');
+        final response = await ApiClient.instance.post(
+          '$_authBaseUrl/refresh-web',
+          skipAuthRetry: true,
+        );
         if (response.statusCode == 200) {
           final body = jsonDecode(response.body) as Map<String, dynamic>;
           final data = body['data'] as Map<String, dynamic>?;
           final newAccessToken = data?['accessToken'] as String?;
+          final isPersistent = data?['isPersistent'] as bool? ?? _persistSession;
+          _persistSession = isPersistent;
           if (newAccessToken != null) {
-            await TokenStorageService.instance.saveTokens(accessToken: newAccessToken);
+            await TokenStorageService.instance.saveTokens(
+              accessToken: newAccessToken,
+              persist: isPersistent,
+            );
             if (data?['user'] != null) {
               _currentUser = UserInfo.fromJson(data!['user'] as Map<String, dynamic>);
+            } else {
+              _currentUser ??= _parseUserFromJwt(newAccessToken);
             }
-            await refreshPermissions();
+            if (_isLoggedIn) {
+              await refreshPermissions();
+            }
             return true;
           }
         }
@@ -291,6 +357,7 @@ class AuthService extends ChangeNotifier {
         final response = await ApiClient.instance.post(
           '$_authBaseUrl/refresh',
           body: {'refreshToken': currentRefreshToken},
+          skipAuthRetry: true,
         );
 
         if (response.statusCode == 200) {
@@ -298,16 +365,23 @@ class AuthService extends ChangeNotifier {
           final data = body['data'] as Map<String, dynamic>?;
           final newAccessToken = data?['accessToken'] as String?;
           final newRefreshToken = data?['refreshToken'] as String?;
+          final isPersistent = data?['isPersistent'] as bool? ?? _persistSession;
+          _persistSession = isPersistent;
 
           if (newAccessToken != null) {
             await TokenStorageService.instance.saveTokens(
               accessToken: newAccessToken,
               refreshToken: newRefreshToken,
+              persist: isPersistent,
             );
             if (data?['user'] != null) {
               _currentUser = UserInfo.fromJson(data!['user'] as Map<String, dynamic>);
+            } else {
+              _currentUser ??= _parseUserFromJwt(newAccessToken);
             }
-            await refreshPermissions();
+            if (_isLoggedIn) {
+              await refreshPermissions();
+            }
             return true;
           }
         }

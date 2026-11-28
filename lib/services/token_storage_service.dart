@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 abstract class ITokenStorageService {
-  Future<void> saveTokens({required String accessToken, String? refreshToken});
+  Future<void> saveTokens({required String accessToken, String? refreshToken, bool persist = true});
   Future<String?> getAccessToken();
   Future<String?> getRefreshToken();
   Future<void> clearTokens();
@@ -33,16 +33,22 @@ class TokenStorageService implements ITokenStorageService {
   String? _inMemoryRefreshToken;
 
   @override
-  Future<void> saveTokens({required String accessToken, String? refreshToken}) async {
+  Future<void> saveTokens({required String accessToken, String? refreshToken, bool persist = true}) async {
     _inMemoryAccessToken = accessToken;
     if (refreshToken != null) {
       _inMemoryRefreshToken = refreshToken;
     }
 
     if (!kIsWeb && _secureStorage != null) {
-      await _secureStorage!.write(key: _keyAccessToken, value: accessToken);
-      if (refreshToken != null) {
-        await _secureStorage!.write(key: _keyRefreshToken, value: refreshToken);
+      if (persist) {
+        await _secureStorage!.write(key: _keyAccessToken, value: accessToken);
+        if (refreshToken != null) {
+          await _secureStorage!.write(key: _keyRefreshToken, value: refreshToken);
+        }
+      } else {
+        // Session-only login: clear any previously persisted tokens so session ends on app exit
+        await _secureStorage!.delete(key: _keyAccessToken);
+        await _secureStorage!.delete(key: _keyRefreshToken);
       }
     }
   }

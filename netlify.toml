@@ -1,6 +1,12 @@
 [build]
-  command = "if [ ! -d \"flutter\" ]; then git clone https://github.com/flutter/flutter.git -b 3.41.7 --depth 1; fi; export PATH=\"$PATH:$(pwd)/flutter/bin\" && flutter build web --release --dart-define=API_BASE_URL=https://nt-material-management-sys-api.onrender.com/api"
+  command = "if [ ! -d \"flutter\" ]; then git clone https://github.com/flutter/flutter.git -b 3.41.7 --depth 1; fi; export PATH=\"$PATH:$(pwd)/flutter/bin\" && flutter build web --release --dart-define=API_BASE_URL=/api"
   publish = "build/web"
+
+[[redirects]]
+  from = "/api/*"
+  to = "https://nt-material-management-sys-api.onrender.com/api/:splat"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"
