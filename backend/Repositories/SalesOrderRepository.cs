@@ -33,10 +33,10 @@ namespace MMSERP.Api.Repositories
         public async Task<SalesOrderPagedResult<SalesOrderHeaderDto>> GetSalesOrdersAsync(SalesOrderFilterRequest filter)
         {
             var sb = new StringBuilder(@"
-                FROM Sal_Ord_Mst som
-                LEFT JOIN partymst pm ON som.P_Code = pm.P_Code
-                LEFT JOIN SALESPERSONMST spm ON som.SP_CD = spm.SPM_CODE
-                LEFT JOIN KHATAMST km ON som.Cost_Cd = km.KH_CODE
+                FROM Sal_Ord_Mst som WITH (NOLOCK)
+                LEFT JOIN partymst pm WITH (NOLOCK) ON som.P_Code = pm.P_Code
+                LEFT JOIN SALESPERSONMST spm WITH (NOLOCK) ON som.SP_CD = spm.SPM_CODE
+                LEFT JOIN KHATAMST km WITH (NOLOCK) ON som.Cost_Cd = km.KH_CODE
                 WHERE 1=1 ");
 
             var p = new DynamicParameters();
@@ -126,8 +126,9 @@ namespace MMSERP.Api.Repositories
             p.Add("PageSize", pageSize);
 
             using var conn = CreateConnection();
-            var totalCount = await conn.ExecuteScalarAsync<int>(countSql, p);
-            var items = (await conn.QueryAsync<SalesOrderHeaderDto>(dataSql, p)).ToList();
+            using var multi = await conn.QueryMultipleAsync($"{countSql};\n{dataSql}", p);
+            var totalCount = await multi.ReadFirstOrDefaultAsync<int>();
+            var items = (await multi.ReadAsync<SalesOrderHeaderDto>()).ToList();
 
             return new SalesOrderPagedResult<SalesOrderHeaderDto>
             {

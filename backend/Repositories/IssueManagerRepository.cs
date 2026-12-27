@@ -47,40 +47,35 @@ namespace MMSERP.Api.Repositories
             var lookups = new IssueManagerLookupsDto();
             using var conn = CreateConnection();
 
-            // 1. Departments (LABOURMST)
-            const string sqlDepts = @"
+            const string batchSql = @"
                 SELECT LAB_CODE AS Id, CAST(LAB_CODE AS NVARCHAR(50)) AS Code, LAB_NAME AS Name 
-                FROM LABOURMST 
+                FROM LABOURMST WITH (NOLOCK)
                 WHERE (LAB_STATUS = '' OR LAB_STATUS IS NULL OR LAB_STATUS = 'YES') 
-                ORDER BY LAB_NAME";
-            lookups.Departments = (await conn.QueryAsync<StockTransferLookupItemDto>(sqlDepts)).ToList();
+                ORDER BY LAB_NAME;
 
-            // 2. Stores / Plant (STOREMST)
-            const string sqlStores = @"
                 SELECT STR_CODE AS Id, CAST(STR_CODE AS NVARCHAR(50)) AS Code, STR_NAME AS Name 
-                FROM STOREMST 
+                FROM STOREMST WITH (NOLOCK)
                 WHERE STR_NAME <> '' 
-                ORDER BY STR_NAME";
-            lookups.Stores = (await conn.QueryAsync<StockTransferLookupItemDto>(sqlStores)).ToList();
+                ORDER BY STR_NAME;
 
-            // 3. Divisions / Cost Centers (KHATAMST)
-            const string sqlDivs = @"
                 SELECT KH_CODE AS Id, CAST(KH_CODE AS NVARCHAR(50)) AS Code, KH_NAME AS Name 
-                FROM KHATAMST 
+                FROM KHATAMST WITH (NOLOCK)
                 CROSS APPLY DBO.FNSPLITSTRING(KH_BRANCH, ',') 
                 WHERE KH_NAME <> '' 
                   AND (KH_DISPLAY IS NULL OR KH_DISPLAY = 0) 
                   AND SPLITDATA = '1' 
-                ORDER BY KH_NAME";
-            lookups.Divisions = (await conn.QueryAsync<StockTransferLookupItemDto>(sqlDivs)).ToList();
+                ORDER BY KH_NAME;
 
-            // 4. Machines (PKBASE) - Distinct list, excluding '*' since '*' is the 'None' option
-            const string sqlMachines = @"
                 SELECT DISTINCT RTRIM(LTRIM(PBASE_CODE)) AS PBASE_CODE 
-                FROM PKBASE 
+                FROM PKBASE WITH (NOLOCK)
                 WHERE PBASE_CODE IS NOT NULL AND RTRIM(LTRIM(PBASE_CODE)) <> '' AND RTRIM(LTRIM(PBASE_CODE)) <> '*'
-                ORDER BY PBASE_CODE";
-            lookups.Machines = (await conn.QueryAsync<string>(sqlMachines)).ToList();
+                ORDER BY PBASE_CODE;";
+
+            using var multi = await conn.QueryMultipleAsync(batchSql);
+            lookups.Departments = (await multi.ReadAsync<StockTransferLookupItemDto>()).ToList();
+            lookups.Stores = (await multi.ReadAsync<StockTransferLookupItemDto>()).ToList();
+            lookups.Divisions = (await multi.ReadAsync<StockTransferLookupItemDto>()).ToList();
+            lookups.Machines = (await multi.ReadAsync<string>()).ToList();
 
             // 5. Issue Modes (6 full options per specification A9)
             lookups.IssueModes = new List<string>

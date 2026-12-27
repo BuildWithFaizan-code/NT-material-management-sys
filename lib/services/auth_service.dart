@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../config/api_config.dart';
@@ -89,6 +90,18 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Fast permission bootstrap: admins already carry `isAdmin` in their verified JWT,
+  /// so UI can render immediately while permissions refresh in the background.
+  Future<void> _loadPermissionsFast() async {
+    if (_currentUser?.isAdmin == true) {
+      _myPermissions = MyPermissions(isAdmin: true, permissions: []);
+      notifyListeners();
+      unawaited(refreshPermissions());
+    } else {
+      await refreshPermissions();
+    }
+  }
+
   static UserInfo? _parseUserFromJwt(String token) {
     try {
       final parts = token.split('.');
@@ -142,14 +155,14 @@ class AuthService extends ChangeNotifier {
         final success = await silentRefresh();
         if (success) {
           _isLoggedIn = true;
-          await refreshPermissions();
+          await _loadPermissionsFast();
         }
       } else {
         final token = await TokenStorageService.instance.getAccessToken();
         if (token != null && token.isNotEmpty && !_isJwtExpired(token)) {
           _isLoggedIn = true;
           _currentUser ??= _parseUserFromJwt(token);
-          await refreshPermissions();
+          await _loadPermissionsFast();
         } else {
           // Access token is missing or expired: try silent refresh using stored refresh token
           final refreshed = await silentRefresh();
@@ -159,7 +172,7 @@ class AuthService extends ChangeNotifier {
             if (newToken != null && newToken.isNotEmpty) {
               _currentUser ??= _parseUserFromJwt(newToken);
             }
-            await refreshPermissions();
+            await _loadPermissionsFast();
           } else {
             await TokenStorageService.instance.clearTokens();
           }
@@ -233,7 +246,8 @@ class AuthService extends ChangeNotifier {
 
         _mustChangePassword = mustChange;
         _isLoggedIn = true;
-        await refreshPermissions();
+        ApiClient.instance.clearCache();
+        await _loadPermissionsFast();
 
         return LoginResult(
           success: true,
@@ -299,7 +313,8 @@ class AuthService extends ChangeNotifier {
 
         _mustChangePassword = mustChange;
         _isLoggedIn = true;
-        await refreshPermissions();
+        ApiClient.instance.clearCache();
+        await _loadPermissionsFast();
 
         return LoginResult(
           success: true,
@@ -403,6 +418,7 @@ class AuthService extends ChangeNotifier {
     } catch (_) {
       // Best effort logout on server
     } finally {
+      ApiClient.instance.clearCache();
       await TokenStorageService.instance.clearTokens();
       _isLoggedIn = false;
       _currentUser = null;
@@ -461,6 +477,7 @@ class AuthService extends ChangeNotifier {
   }
 
   void _handleSessionExpired() {
+    ApiClient.instance.clearCache();
     TokenStorageService.instance.clearTokens();
     _isLoggedIn = false;
     _currentUser = null;

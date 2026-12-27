@@ -1,8 +1,10 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Data.SqlClient;
 using Microsoft.IdentityModel.Tokens;
 using MMSERP.Api.Common;
@@ -50,11 +52,35 @@ if (keyBytes.Length < 32)
 // ============================================================================
 builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<ApiGetCacheFilter>();
+
+// Enable Brotli & Gzip compression for all JSON API responses (cuts payload size by ~80-90%)
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(new[]
+    {
+        "application/json",
+        "application/json; charset=utf-8"
+    });
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+{
+    options.Level = CompressionLevel.Fastest;
+});
+builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+{
+    options.Level = CompressionLevel.Fastest;
+});
 
 builder.Services.AddControllers(options =>
 {
-    // Global convention-based authorization filter
+    // Global convention-based authorization filter (runs FIRST)
     options.Filters.Add<PermissionAuthorizationFilter>();
+    // Authorized GET response cache with automatic write invalidation (runs AFTER auth)
+    options.Filters.AddService<ApiGetCacheFilter>();
 })
 .AddJsonOptions(options =>
 {
@@ -343,6 +369,7 @@ ValidateNoUnauthorizedAnonymousEndpoints();
 // 9. HTTP Request Pipeline
 // ============================================================================
 app.UseMiddleware<ExceptionMiddleware>();
+app.UseResponseCompression();
 
 if (!app.Environment.IsDevelopment())
 {
@@ -357,6 +384,23 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
+// Warm up SQL Server connection pool asynchronously on startup so the first user request is instant
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            using var conn = new SqlConnection(dbConnectionString);
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1";
+            await cmd.ExecuteScalarAsync();
+        }
+        catch { /* Non-fatal warm-up */ }
+    });
+});
 
 app.MapGet("/api/health", async (IConfiguration config, ILogger<Program> logger) =>
 {

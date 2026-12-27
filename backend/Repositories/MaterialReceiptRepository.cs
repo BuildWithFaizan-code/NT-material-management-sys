@@ -181,7 +181,11 @@ namespace MMSERP.Api.Repositories
 
             var whereClause = string.Join(" AND ", filters);
 
-            var kpiSql = $@"
+            var offset = (page - 1) * pageSize;
+            param.Add("Offset", offset);
+            param.Add("PageSize", pageSize);
+
+            var batchSql = $@"
                 SELECT 
                     COUNT(1) AS TotalCount,
                     ISNULL(SUM(mrm.TotChln), 0) AS TotalChln,
@@ -190,20 +194,48 @@ namespace MMSERP.Api.Repositories
                     ISNULL(SUM(mrm.GRN_Gross - ISNULL(mrm.TotLess, 0) + ISNULL(mrm.TotAdd, 0)), 0) AS TotalNet
                 FROM Material_Rec_Mst AS mrm WITH (NOLOCK)
                 LEFT JOIN PARTYMST AS pm WITH (NOLOCK) ON mrm.P_Code = pm.P_Code
-                WHERE {whereClause}";
+                WHERE {whereClause};
 
-            var kpi = await conn.QueryFirstOrDefaultAsync<dynamic>(kpiSql, param);
-            int totalCount = kpi?.TotalCount != null ? (int)kpi.TotalCount : 0;
-            double kpiTotalChln = kpi?.TotalChln != null ? (double)kpi.TotalChln : 0;
-            double kpiTotalAcc = kpi?.TotalAcc != null ? (double)kpi.TotalAcc : 0;
-            double kpiTotalGross = kpi?.TotalGross != null ? (double)kpi.TotalGross : 0;
-            double kpiTotalNet = kpi?.TotalNet != null ? (double)kpi.TotalNet : 0;
-
-            var offset = (page - 1) * pageSize;
-            param.Add("Offset", offset);
-            param.Add("PageSize", pageSize);
-
-            var listSql = $@"
+                WITH PageRows AS (
+                    SELECT 
+                        mrm.mrnno,
+                        mrm.MRNDate,
+                        mrm.Dept_Code,
+                        mrm.Str_Code,
+                        mrm.P_Code,
+                        mrm.PO_No,
+                        mrm.PODate,
+                        mrm.gateno,
+                        mrm.BillNo,
+                        mrm.BillDate,
+                        mrm.ChlnNo,
+                        mrm.ChDate,
+                        mrm.TotChln,
+                        mrm.TotAcc,
+                        mrm.TotOrdQty,
+                        mrm.TotPnd,
+                        mrm.Mode,
+                        mrm.gomode,
+                        mrm.GRMMode,
+                        mrm.TotAdd,
+                        mrm.TotLess,
+                        mrm.ExVendor,
+                        mrm.Remark,
+                        mrm.GRN_Vehi,
+                        mrm.GRN_Gross,
+                        mrm.CGAmt,
+                        mrm.SGAmt,
+                        mrm.IGAmt,
+                        mrm.GRN_UsrName,
+                        mrm.GRN_EDate,
+                        pm.P_NAME,
+                        pm.P_GST_IN
+                    FROM Material_Rec_Mst AS mrm WITH (NOLOCK)
+                    LEFT JOIN PARTYMST AS pm WITH (NOLOCK) ON mrm.P_Code = pm.P_Code
+                    WHERE {whereClause}
+                    ORDER BY mrm.MRNDate DESC, mrm.mrnno DESC
+                    OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+                )
                 SELECT 
                     mrm.mrnno AS MrnNo,
                     mrm.MRNDate AS MrnDate,
@@ -212,8 +244,8 @@ namespace MMSERP.Api.Repositories
                     ISNULL(mrm.Str_Code, 1) AS StrCode,
                     ISNULL(sm.STR_NAME, 'MAIN STORE') AS StrName,
                     ISNULL(mrm.P_Code, 0) AS PartyCode,
-                    ISNULL(pm.P_NAME, '') AS PartyName,
-                    ISNULL(pm.P_GST_IN, '') AS Gstin,
+                    ISNULL(mrm.P_NAME, '') AS PartyName,
+                    ISNULL(mrm.P_GST_IN, '') AS Gstin,
                     ISNULL(mrm.PO_No, '') AS PoNo,
                     mrm.PODate AS PoDate,
                     mrm.gateno AS GateNo,
@@ -238,18 +270,27 @@ namespace MMSERP.Api.Repositories
                     ISNULL(mrm.SGAmt, 0) AS SgAmt,
                     ISNULL(mrm.IGAmt, 0) AS IgAmt,
                     (ISNULL(mrm.GRN_Gross, 0) - ISNULL(mrm.TotLess, 0) + ISNULL(mrm.TotAdd, 0)) AS NetAmt,
-                    (SELECT COUNT(1) FROM Material_Rec_Det WITH (NOLOCK) WHERE mrnno = mrm.mrnno) AS TotalItems,
+                    ISNULL(det.ItemCount, 0) AS TotalItems,
                     ISNULL(mrm.GRN_UsrName, '') AS CreatedBy,
                     mrm.GRN_EDate AS CreatedDate
-                FROM Material_Rec_Mst AS mrm WITH (NOLOCK)
-                LEFT JOIN PARTYMST AS pm WITH (NOLOCK) ON mrm.P_Code = pm.P_Code
+                FROM PageRows AS mrm
                 LEFT JOIN KHATAMST AS dm WITH (NOLOCK) ON mrm.Dept_Code = dm.KH_CODE
                 LEFT JOIN STOREMST AS sm WITH (NOLOCK) ON mrm.Str_Code = sm.STR_CODE
-                WHERE {whereClause}
-                ORDER BY mrm.MRNDate DESC, mrm.mrnno DESC
-                OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY";
+                OUTER APPLY (
+                    SELECT COUNT(1) AS ItemCount
+                    FROM Material_Rec_Det WITH (NOLOCK)
+                    WHERE mrnno = mrm.mrnno
+                ) AS det
+                ORDER BY mrm.MRNDate DESC, mrm.mrnno DESC;";
 
-            var items = (await conn.QueryAsync<MaterialReceiptSummaryDto>(listSql, param)).ToList();
+            using var multi = await conn.QueryMultipleAsync(batchSql, param);
+            var kpi = await multi.ReadFirstOrDefaultAsync<dynamic>();
+            int totalCount = kpi?.TotalCount != null ? (int)kpi.TotalCount : 0;
+            double kpiTotalChln = kpi?.TotalChln != null ? (double)kpi.TotalChln : 0;
+            double kpiTotalAcc = kpi?.TotalAcc != null ? (double)kpi.TotalAcc : 0;
+            double kpiTotalGross = kpi?.TotalGross != null ? (double)kpi.TotalGross : 0;
+            double kpiTotalNet = kpi?.TotalNet != null ? (double)kpi.TotalNet : 0;
+            var items = (await multi.ReadAsync<MaterialReceiptSummaryDto>()).ToList();
 
             return new MaterialReceiptPagedListDto
             {
@@ -322,10 +363,7 @@ namespace MMSERP.Api.Repositories
                 LEFT JOIN BROKERMST AS bm WITH (NOLOCK) ON pm.P_BRCODE = bm.BR_CODE
                 LEFT JOIN KHATAMST AS dm WITH (NOLOCK) ON mrm.Dept_Code = dm.KH_CODE
                 LEFT JOIN STOREMST AS sm WITH (NOLOCK) ON mrm.Str_Code = sm.STR_CODE
-                WHERE mrm.mrnno = @MrnNo";
-
-            var detail = await conn.QueryFirstOrDefaultAsync<MaterialReceiptDetailDto>(headerSql, new { MrnNo = mrnNo });
-            if (detail == null) return null;
+                WHERE mrm.mrnno = @MrnNo;";
 
             var linesSql = @"
                 SELECT 
@@ -383,16 +421,36 @@ namespace MMSERP.Api.Repositories
                 LEFT JOIN KHATAMST AS km WITH (NOLOCK) ON mrd.Kh_Code = km.KH_CODE
                 LEFT JOIN KHATAMST AS dm WITH (NOLOCK) ON mrd.MRD_DepCode = dm.KH_CODE
                 WHERE mrd.mrnno = @MrnNo
-                ORDER BY mrd.MRD_SrNo ASC";
+                ORDER BY mrd.MRD_SrNo ASC;";
 
-            detail.Items = (await conn.QueryAsync<MaterialReceiptLineItemDto>(linesSql, new { MrnNo = mrnNo })).ToList();
-            detail.Charges = await GetChargesAsync(mrnNo);
+            var chargesSql = @"
+                SELECT 
+                    CM.PRIORITY AS Priority,
+                    ISNULL(CD.ID, 0) AS Id,
+                    CM.CHG_ID AS ChgId,
+                    CM.CHG_NAME AS ChgName,
+                    ISNULL(CD.PER, 0) AS Per,
+                    ISNULL(CD.AMT, 0) AS Amt,
+                    ISNULL(CM.ADDLESS, '+') AS AddLess,
+                    CM.EXP AS Exp
+                FROM CHARGESMST AS CM WITH (NOLOCK)
+                LEFT OUTER JOIN CHARGESDET AS CD WITH (NOLOCK) 
+                    ON CM.CHG_ID = CD.CHG_ID AND CD.CODE = @MrnNo AND CD.MODE = 'MRN' AND CD.IST <> 0
+                WHERE CM.LOC <> 0 AND (CM.CHG_GRN <> 0 OR CD.ID IS NOT NULL)
+                ORDER BY CM.PRIORITY ASC, CM.CHG_ID ASC;";
+
+            using var multi = await conn.QueryMultipleAsync($"{headerSql}\n{linesSql}\n{chargesSql}", new { MrnNo = mrnNo.Trim() });
+            var detail = await multi.ReadFirstOrDefaultAsync<MaterialReceiptDetailDto>();
+            if (detail == null) return null;
+
+            detail.Items = (await multi.ReadAsync<MaterialReceiptLineItemDto>()).ToList();
+            detail.Charges = (await multi.ReadAsync<MaterialReceiptChargeDto>()).ToList();
 
             return detail;
         }
 
         // =========================================================================
-        // 4. Lookups & Screen Defaults
+        // 4. Lookups & Screen Defaults (Single Round-Trip QueryMultipleAsync)
         // =========================================================================
         public async Task<MaterialReceiptLookupsDto> GetLookupsAsync(string book, DateTime? targetDate)
         {
@@ -402,48 +460,56 @@ namespace MMSERP.Api.Repositories
             var date = targetDate ?? DateTime.Today;
             var (fyStart, _, fySuffix) = GetFinancialYearBounds(date);
 
-            // Auto-increment sequence for ROWM
-            var seqSql = @"
+            const string batchSql = @"
                 SELECT ISNULL(MAX(DBO.VAL(SUBSTRING(MRNNO,6,6))), 0)
                 FROM MATERIAL_REC_MST WITH (NOLOCK)
                 WHERE GOMODE = 'ROW MATERIAL' 
                   AND MRNDATE >= @FyStart 
-                  AND LEFT(MRNNO,4) = 'ROWM'";
+                  AND LEFT(MRNNO,4) = 'ROWM';
 
-            var maxSeq = await conn.ExecuteScalarAsync<int>(seqSql, new { FyStart = fyStart });
-            var nextMrnNo = $"ROWM/{(maxSeq + 1):D6}/{fySuffix:D2}";
+                SELECT COUNT(1) FROM LOCKDATAMST WITH (NOLOCK) WHERE @TargetDate = LDM_STDT;
 
-            // Date lock validation (matching Line 5)
-            var lockSql = "SELECT COUNT(1) FROM LOCKDATAMST WITH (NOLOCK) WHERE @TargetDate = LDM_STDT";
-            var lockCount = await conn.ExecuteScalarAsync<int>(lockSql, new { TargetDate = date.Date });
-            var isLocked = lockCount > 0;
+                SELECT STR_CODE AS Code, STR_NAME AS Name FROM STOREMST WITH (NOLOCK) WHERE STR_NAME <> '' ORDER BY STR_NAME;
 
-            // Warehouse Stores (Line 2)
-            var storeSql = "SELECT STR_CODE AS Code, STR_NAME AS Name FROM STOREMST WITH (NOLOCK) WHERE STR_NAME <> '' ORDER BY STR_NAME";
-            var stores = (await conn.QueryAsync<LookupItemDto>(storeSql)).ToList();
+                SELECT LAB_CODE AS Code, LAB_NAME AS Name FROM LABOURMST WITH (NOLOCK) WHERE (LAB_STATUS = '' OR LAB_STATUS IS NULL OR LAB_STATUS = 'YES') ORDER BY LAB_NAME;
 
-            // Active Labour (Line 1)
-            var labourSql = "SELECT LAB_CODE AS Code, LAB_NAME AS Name FROM LABOURMST WITH (NOLOCK) WHERE (LAB_STATUS = '' OR LAB_STATUS IS NULL OR LAB_STATUS = 'YES') ORDER BY LAB_NAME";
-            var labours = (await conn.QueryAsync<LookupItemDto>(labourSql)).ToList();
+                SELECT LOC_CODE AS Code, LOCATION AS Name FROM LOCATIONMST WITH (NOLOCK) WHERE MODE = 'CAPCONS';
 
-            // Capital Locations (Line 3)
-            var capLocSql = "SELECT LOC_CODE AS Code, LOCATION AS Name FROM LOCATIONMST WITH (NOLOCK) WHERE MODE = 'CAPCONS'";
-            var capLocations = (await conn.QueryAsync<LookupItemDto>(capLocSql)).ToList();
-
-            // Cost Centers / Khata (Line 16)
-            var khataSql = @"
                 SELECT KH_CODE AS Code, KH_NAME AS Name 
                 FROM KHATAMST WITH (NOLOCK)
                 CROSS APPLY DBO.FNSPLITSTRING(KH_BRANCH,',') 
                 WHERE KH_NAME <> '' AND (KH_DISPLAY IS NULL OR KH_DISPLAY = 0) AND SPLITDATA = '1' 
-                ORDER BY KH_NAME";
-            var costCenters = (await conn.QueryAsync<LookupItemDto>(khataSql)).ToList();
+                ORDER BY KH_NAME;
 
-            // Departments / Cost Centers (KHATAMST)
-            var deptSql = "SELECT KH_CODE AS Code, KH_NAME AS Name FROM KHATAMST WITH (NOLOCK) WHERE (KH_DISPLAY IS NULL OR KH_DISPLAY = 0) ORDER BY KH_NAME";
-            var depts = (await conn.QueryAsync<LookupItemDto>(deptSql)).ToList();
+                SELECT KH_CODE AS Code, KH_NAME AS Name FROM KHATAMST WITH (NOLOCK) WHERE (KH_DISPLAY IS NULL OR KH_DISPLAY = 0) ORDER BY KH_NAME;
 
-            var defaultCharges = await GetChargesAsync(null);
+                SELECT 
+                    CM.PRIORITY AS Priority,
+                    ISNULL(CD.ID, 0) AS Id,
+                    CM.CHG_ID AS ChgId,
+                    CM.CHG_NAME AS ChgName,
+                    ISNULL(CD.PER, 0) AS Per,
+                    ISNULL(CD.AMT, 0) AS Amt,
+                    ISNULL(CM.ADDLESS, '+') AS AddLess,
+                    CM.EXP AS Exp
+                FROM CHARGESMST AS CM WITH (NOLOCK)
+                LEFT OUTER JOIN CHARGESDET AS CD WITH (NOLOCK) 
+                    ON CM.CHG_ID = CD.CHG_ID AND CD.CODE = 'DEFAULT' AND CD.MODE = 'MRN' AND CD.IST <> 0
+                WHERE CM.LOC <> 0 AND (CM.CHG_GRN <> 0 OR CD.ID IS NOT NULL)
+                ORDER BY CM.PRIORITY ASC, CM.CHG_ID ASC;";
+
+            using var multi = await conn.QueryMultipleAsync(batchSql, new { FyStart = fyStart, TargetDate = date.Date });
+            var maxSeq = await multi.ReadFirstOrDefaultAsync<int>();
+            var lockCount = await multi.ReadFirstOrDefaultAsync<int>();
+            var stores = (await multi.ReadAsync<LookupItemDto>()).ToList();
+            var labours = (await multi.ReadAsync<LookupItemDto>()).ToList();
+            var capLocations = (await multi.ReadAsync<LookupItemDto>()).ToList();
+            var costCenters = (await multi.ReadAsync<LookupItemDto>()).ToList();
+            var depts = (await multi.ReadAsync<LookupItemDto>()).ToList();
+            var defaultCharges = (await multi.ReadAsync<MaterialReceiptChargeDto>()).ToList();
+
+            var nextMrnNo = $"ROWM/{(maxSeq + 1):D6}/{fySuffix:D2}";
+            var isLocked = lockCount > 0;
 
             return new MaterialReceiptLookupsDto
             {

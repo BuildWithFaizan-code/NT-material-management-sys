@@ -20,9 +20,9 @@ public class SqlDashboardRepository : IDashboardRepository
 
         const string sql = @"
             SELECT
-                (SELECT COUNT(DISTINCT I_CODE) FROM stockregnew WHERE sr_stk='Y')           AS ActiveStocks,
+                (SELECT COUNT(DISTINCT I_CODE) FROM stockregnew WITH (NOLOCK) WHERE sr_stk='Y')           AS ActiveStocks,
                 4.2                                                                         AS AvgLeadTime,
-                (SELECT COALESCE(SUM(AMT/I_QTY), 0) FROM stockregnew WHERE sr_stk='Y' AND I_QTY<>0) AS ProcurementTotal,
+                (SELECT COALESCE(SUM(AMT/I_QTY), 0) FROM stockregnew WITH (NOLOCK) WHERE sr_stk='Y' AND I_QTY<>0) AS ProcurementTotal,
                 98.2                                                                        AS OptimizationScore";
 
         return await connection.QueryFirstOrDefaultAsync<MetricsDto>(sql);
@@ -64,8 +64,9 @@ public class SqlDashboardRepository : IDashboardRepository
                     YEAR(S.dt) AS YearPart,
                     MONTH(S.dt) AS MonthPart,
                     {aggregateColumn} AS Value
-                FROM stockregnew S
+                FROM stockregnew S WITH (NOLOCK)
                 WHERE S.sr_stk = 'Y'
+                  AND S.dt >= DATEADD(MONTH, -6, DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1))
                 GROUP BY YEAR(S.dt), MONTH(S.dt)
             ) D ON T.TargetYear = D.YearPart AND T.TargetMonth = D.MonthPart
             ORDER BY T.TargetYear ASC, T.TargetMonth ASC";
@@ -86,8 +87,8 @@ public class SqlDashboardRepository : IDashboardRepository
                 ISNULL(I.I_CODE, 'SKU')                                     AS Department,
                 CASE WHEN COALESCE(ROUND(SUM(S.amt),2), 0) < 10 THEN 'High'
                      ELSE 'Low' END                                         AS Priority
-            FROM ItemMst I
-            LEFT JOIN stockregnew S ON I.I_CODE = S.i_code AND S.sr_stk='Y'
+            FROM ItemMst I WITH (NOLOCK)
+            LEFT JOIN stockregnew S WITH (NOLOCK) ON I.I_CODE = S.i_code AND S.sr_stk='Y'
             GROUP BY I.I_CODE, I.I_NAME1
             HAVING COALESCE(ROUND(SUM(S.i_qty),3), 0) < 100
             ORDER BY CurrentStock ASC";
@@ -108,9 +109,9 @@ public class SqlDashboardRepository : IDashboardRepository
                 S.amt                                                       AS Value,
                 CASE WHEN ROUND(S.i_qty,3) > 0 THEN 'RECEIVED'
                      ELSE 'IN TRANSIT' END                                  AS Status
-            FROM stockregnew S
-            INNER JOIN ItemMst I ON S.I_CODE = I.I_CODE 
-            INNER JOIN LABOURMST L ON S.KH_CODE = L.LAB_CODE
+            FROM stockregnew S WITH (NOLOCK)
+            INNER JOIN ItemMst I WITH (NOLOCK) ON S.I_CODE = I.I_CODE 
+            INNER JOIN LABOURMST L WITH (NOLOCK) ON S.KH_CODE = L.LAB_CODE
             WHERE S.MODE = 'GRNACC' AND S.sr_stk = 'Y'
             ORDER BY S.dt DESC";
 

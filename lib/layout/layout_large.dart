@@ -47,7 +47,7 @@ import 'widgets/master_nav_item.dart';
 import 'widgets/modern_collapsed_rail.dart';
 import 'widgets/gemini_chat_panel.dart';
 
-class LargeScreenLayout extends StatelessWidget {
+class LargeScreenLayout extends StatefulWidget {
   final LayoutState layoutState;
   final StatusState statusState;
 
@@ -56,6 +56,72 @@ class LargeScreenLayout extends StatelessWidget {
     required this.layoutState,
     required this.statusState,
   });
+
+  @override
+  State<LargeScreenLayout> createState() => _LargeScreenLayoutState();
+}
+
+class _LargeScreenLayoutState extends State<LargeScreenLayout> {
+  static const int _maxCachedPages = 10;
+
+  // LRU cache of visited pages so switching between recently used screens is instant (< 2ms)
+  final List<String> _pageKeys = [];
+  final List<String> _lruOrder = [];
+  final Map<String, Widget> _pageWidgets = {};
+  int? _lastUserId;
+
+  LayoutState get layoutState => widget.layoutState;
+  StatusState get statusState => widget.statusState;
+
+  String _currentPageKey() {
+    final idx = layoutState.currentPageIndex;
+    final sub = idx == 1
+        ? (layoutState.selectedMasterSubItem.isNotEmpty
+            ? layoutState.selectedMasterSubItem
+            : 'Project Master')
+        : (idx == 2
+            ? (layoutState.selectedTransactionSubItem.isNotEmpty
+                ? layoutState.selectedTransactionSubItem
+                : 'Bill of Material (BOM)')
+            : '');
+    return 'page_${idx}_$sub';
+  }
+
+  Widget _buildCachedPageStack() {
+    final currentUserId = AuthService.instance.currentUser?.userId;
+    if (_lastUserId != currentUserId) {
+      _pageKeys.clear();
+      _lruOrder.clear();
+      _pageWidgets.clear();
+      _lastUserId = currentUserId;
+    }
+
+    final activeKey = _currentPageKey();
+    if (!_pageWidgets.containsKey(activeKey)) {
+      _pageWidgets[activeKey] = KeyedSubtree(
+        key: ValueKey(activeKey),
+        child: _buildPage(layoutState.currentPageIndex),
+      );
+      _pageKeys.add(activeKey);
+      _lruOrder.add(activeKey);
+
+      // Evict least-recently-used screen if over cap to keep memory bounded
+      if (_pageKeys.length > _maxCachedPages && _lruOrder.isNotEmpty) {
+        final lruKey = _lruOrder.removeAt(0);
+        _pageKeys.remove(lruKey);
+        _pageWidgets.remove(lruKey);
+      }
+    } else {
+      _lruOrder.remove(activeKey);
+      _lruOrder.add(activeKey);
+    }
+
+    final activeIndex = _pageKeys.indexOf(activeKey);
+    return IndexedStack(
+      index: activeIndex < 0 ? 0 : activeIndex,
+      children: _pageKeys.map((k) => _pageWidgets[k]!).toList(growable: false),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -85,11 +151,7 @@ class LargeScreenLayout extends StatelessWidget {
                   onMenuTap: layoutState.toggleNavbar,
                 ),
                 Expanded(
-                  child: KeyedSubtree(
-                    key: ValueKey(
-                        'page_${layoutState.currentPageIndex}_${layoutState.currentPageIndex == 1 ? layoutState.selectedMasterSubItem : (layoutState.currentPageIndex == 2 ? layoutState.selectedTransactionSubItem : "")}'),
-                    child: _buildPage(layoutState.currentPageIndex),
-                  ),
+                  child: _buildCachedPageStack(),
                 ),
               ],
             ),

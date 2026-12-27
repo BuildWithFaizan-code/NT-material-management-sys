@@ -35,27 +35,27 @@ namespace MMSERP.Api.Repositories
 
             const string deptsSql = @"
                 SELECT LAB_CODE AS LabCode, LAB_NAME AS LabName 
-                FROM LABOURMST 
+                FROM LABOURMST WITH (NOLOCK)
                 WHERE (LAB_STATUS = '' OR LAB_STATUS IS NULL OR LAB_STATUS = 'YES') 
                 ORDER BY LAB_NAME;";
 
             const string storesSql = @"
                 SELECT STR_CODE AS StrCode, STR_NAME AS StrName 
-                FROM STOREMST 
+                FROM STOREMST WITH (NOLOCK)
                 WHERE STR_NAME <> '' 
                 ORDER BY STR_NAME;";
 
             const string capModesSql = @"
                 SELECT DISTINCT LOC_CODE AS LocCode, LOCATION AS Location 
-                FROM LOCATIONMST 
+                FROM LOCATIONMST WITH (NOLOCK)
                 WHERE MODE = 'CAPCONS' 
                 ORDER BY LOCATION;";
 
-            var departments = (await conn.QueryAsync<IndentDepartmentLookupDto>(deptsSql)).ToList();
-            var stores = (await conn.QueryAsync<IndentStoreLookupDto>(storesSql)).ToList();
-            var capModes = (await conn.QueryAsync<IndentCapModeLookupDto>(capModesSql)).ToList();
-
-            var previewDate = await conn.ExecuteScalarAsync<DateTime>("SELECT GETDATE();");
+            using var multi = await conn.QueryMultipleAsync($"{deptsSql}\n{storesSql}\n{capModesSql}\nSELECT GETDATE();");
+            var departments = (await multi.ReadAsync<IndentDepartmentLookupDto>()).ToList();
+            var stores = (await multi.ReadAsync<IndentStoreLookupDto>()).ToList();
+            var capModes = (await multi.ReadAsync<IndentCapModeLookupDto>()).ToList();
+            var previewDate = await multi.ReadFirstOrDefaultAsync<DateTime>();
             var nextIndNo = await GenerateNextIndentNumberInternalAsync(conn, null, previewDate);
 
             return new IndentLookupsDto
@@ -94,7 +94,7 @@ namespace MMSERP.Api.Repositories
 
             const string countSql = @"
                 SELECT COUNT(1) 
-                FROM ITEMMST AS IM 
+                FROM ITEMMST AS IM WITH (NOLOCK)
                 WHERE (IM.I_BLOCK IS NULL OR IM.I_BLOCK = 0) 
                   AND IM.I_HSN <> '' 
                   AND (@Search = '' OR IM.I_CODE LIKE '%' + @Search + '%' OR IM.I_NAME1 LIKE '%' + @Search + '%');";
@@ -107,8 +107,8 @@ namespace MMSERP.Api.Repositories
                        CAST(ISNULL(IM.I_YARN6, 0) AS DECIMAL(18,3)) AS MaxQty, 
                        CAST(ISNULL(IM.I_REQTY, 0) AS DECIMAL(18,3)) AS OrderOn,
                        '' AS ReqCode
-                FROM ITEMMST AS IM 
-                LEFT JOIN UNITMST AS UM ON IM.I_UOM = UM.UNIT_CODE 
+                FROM ITEMMST AS IM WITH (NOLOCK)
+                LEFT JOIN UNITMST AS UM WITH (NOLOCK) ON IM.I_UOM = UM.UNIT_CODE 
                 WHERE (IM.I_BLOCK IS NULL OR IM.I_BLOCK = 0) 
                   AND IM.I_HSN <> '' 
                   AND (@Search = '' OR IM.I_CODE LIKE '%' + @Search + '%' OR IM.I_NAME1 LIKE '%' + @Search + '%')
@@ -116,8 +116,9 @@ namespace MMSERP.Api.Repositories
                 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;";
 
             using var conn = CreateConnection();
-            var totalCount = await conn.ExecuteScalarAsync<int>(countSql, new { Search = cleanSearch });
-            var items = (await conn.QueryAsync<IndentItemLookupDto>(dataSql, new { Search = cleanSearch, Offset = offset, PageSize = safePageSize })).ToList();
+            using var multi = await conn.QueryMultipleAsync($"{countSql}\n{dataSql}", new { Search = cleanSearch, Offset = offset, PageSize = safePageSize });
+            var totalCount = await multi.ReadFirstOrDefaultAsync<int>();
+            var items = (await multi.ReadAsync<IndentItemLookupDto>()).ToList();
 
             return new IndentPagedResult<IndentItemLookupDto>
             {

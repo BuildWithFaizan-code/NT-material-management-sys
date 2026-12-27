@@ -172,17 +172,17 @@ namespace MMSERP.Api.Repositories
                     ISNULL(sub.SubCount, 0) AS SubItemCount,
                     CAST(ISNULL(sub.TotalCons, 0.0) AS FLOAT) AS TotalConsumption,
                     CAST(ISNULL(sub.TotalNet, 0.0) AS FLOAT) AS TotalNetQty
-                FROM BOMMst b
-                LEFT JOIN STOREMST s ON b.BOM_STRCODE = s.STR_CODE
-                LEFT JOIN LABOURMST d ON b.BOM_DEPCODE = d.LAB_CODE
-                LEFT JOIN UNITMST u ON b.Unit_Code = u.Unit_Code
+                FROM BOMMst b WITH (NOLOCK)
+                LEFT JOIN STOREMST s WITH (NOLOCK) ON b.BOM_STRCODE = s.STR_CODE
+                LEFT JOIN LABOURMST d WITH (NOLOCK) ON b.BOM_DEPCODE = d.LAB_CODE
+                LEFT JOIN UNITMST u WITH (NOLOCK) ON b.Unit_Code = u.Unit_Code
                 LEFT JOIN (
                     SELECT 
                         BOMSID, 
                         COUNT(*) AS SubCount, 
                         SUM(Bom_Cons) AS TotalCons, 
                         SUM(Bom_TotQty) AS TotalNet
-                    FROM BOMSubMst
+                    FROM BOMSubMst WITH (NOLOCK)
                     GROUP BY BOMSID
                 ) sub ON b.BOMID = sub.BOMSID
                 WHERE (@CleanMode = '' OR UPPER(b.Bom_Type) = @CleanMode)

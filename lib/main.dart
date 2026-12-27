@@ -21,8 +21,8 @@ void main() async {
   final layoutState = LayoutState();
   final statusState = StatusState();
 
-  // Initialize auth session (silently queries cookie on web, checks secure storage on native)
-  await AuthService.instance.initialize();
+  // Start auth initialization without blocking the first Flutter frame paint
+  AuthService.instance.initialize();
 
   runApp(App(
     layoutState: layoutState,

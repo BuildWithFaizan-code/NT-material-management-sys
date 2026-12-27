@@ -28,8 +28,8 @@ namespace MMSERP.Api.Repositories
         {
             const string countSql = @"
                 SELECT COUNT(1)
-                FROM Pur_Ord_Mst pom
-                LEFT JOIN partymst pm ON pom.P_Code = pm.P_Code
+                FROM Pur_Ord_Mst pom WITH (NOLOCK)
+                LEFT JOIN partymst pm WITH (NOLOCK) ON pom.P_Code = pm.P_Code
                 WHERE (@FromDate IS NULL OR pom.PO_Date >= @FromDate)
                   AND (@ToDate IS NULL OR pom.PO_Date <= @ToDate)
                   AND (@StrCode IS NULL OR @StrCode = 0 OR pom.P_Str_Code = @StrCode)
@@ -60,12 +60,12 @@ namespace MMSERP.Api.Repositories
                        ISNULL(pom.SGAMT, 0) AS SgAmt, ISNULL(pom.IGPER, 0) AS IgPer,
                        ISNULL(pom.IGAMT, 0) AS IgAmt, ISNULL(pom.POM_BrCode, 0) AS PomBrCode,
                        ISNULL(bm.BR_NAME, '') AS BrokerName, ISNULL(pom.POM_IsFreight, 0) AS PomIsFreight
-                FROM Pur_Ord_Mst pom
-                LEFT JOIN partymst pm ON pom.P_Code = pm.P_Code
-                LEFT JOIN partymst delPm ON pom.PO_DelCD = delPm.P_Code
-                LEFT JOIN STOREMST sm ON pom.P_Str_Code = sm.STR_CODE
-                LEFT JOIN LABOURMST lm ON pom.Dept_Code = lm.LAB_CODE
-                LEFT JOIN BROKERMST bm ON pom.POM_BrCode = bm.BR_CODE
+                FROM Pur_Ord_Mst pom WITH (NOLOCK)
+                LEFT JOIN partymst pm WITH (NOLOCK) ON pom.P_Code = pm.P_Code
+                LEFT JOIN partymst delPm WITH (NOLOCK) ON pom.PO_DelCD = delPm.P_Code
+                LEFT JOIN STOREMST sm WITH (NOLOCK) ON pom.P_Str_Code = sm.STR_CODE
+                LEFT JOIN LABOURMST lm WITH (NOLOCK) ON pom.Dept_Code = lm.LAB_CODE
+                LEFT JOIN BROKERMST bm WITH (NOLOCK) ON pom.POM_BrCode = bm.BR_CODE
                 WHERE (@FromDate IS NULL OR pom.PO_Date >= @FromDate)
                   AND (@ToDate IS NULL OR pom.PO_Date <= @ToDate)
                   AND (@StrCode IS NULL OR @StrCode = 0 OR pom.P_Str_Code = @StrCode)
@@ -79,16 +79,7 @@ namespace MMSERP.Api.Repositories
             var offset = (page - 1) * pageSize;
 
             using var conn = CreateConnection();
-            var totalCount = await conn.ExecuteScalarAsync<int>(countSql, new
-            {
-                filter.FromDate,
-                filter.ToDate,
-                filter.StrCode,
-                filter.PCode,
-                Search = filter.SearchQuery?.Trim()
-            });
-
-            var items = (await conn.QueryAsync<PurchaseOrderHeaderDto>(dataSql, new
+            using var multi = await conn.QueryMultipleAsync($"{countSql}\n{dataSql}", new
             {
                 filter.FromDate,
                 filter.ToDate,
@@ -97,7 +88,9 @@ namespace MMSERP.Api.Repositories
                 Search = filter.SearchQuery?.Trim(),
                 Offset = offset,
                 PageSize = pageSize
-            })).ToList();
+            });
+            var totalCount = await multi.ReadFirstOrDefaultAsync<int>();
+            var items = (await multi.ReadAsync<PurchaseOrderHeaderDto>()).ToList();
 
             return new PurchaseOrderPagedResult<PurchaseOrderHeaderDto>
             {
@@ -137,12 +130,12 @@ namespace MMSERP.Api.Repositories
                        ISNULL(pom.SGAMT, 0) AS SgAmt, ISNULL(pom.IGPER, 0) AS IgPer,
                        ISNULL(pom.IGAMT, 0) AS IgAmt, ISNULL(pom.POM_BrCode, 0) AS PomBrCode,
                        ISNULL(bm.BR_NAME, '') AS BrokerName, ISNULL(pom.POM_IsFreight, 0) AS PomIsFreight
-                FROM Pur_Ord_Mst pom
-                LEFT JOIN partymst pm ON pom.P_Code = pm.P_Code
-                LEFT JOIN partymst delPm ON pom.PO_DelCD = delPm.P_Code
-                LEFT JOIN STOREMST sm ON pom.P_Str_Code = sm.STR_CODE
-                LEFT JOIN LABOURMST lm ON pom.Dept_Code = lm.LAB_CODE
-                LEFT JOIN BROKERMST bm ON pom.POM_BrCode = bm.BR_CODE
+                FROM Pur_Ord_Mst pom WITH (NOLOCK)
+                LEFT JOIN partymst pm WITH (NOLOCK) ON pom.P_Code = pm.P_Code
+                LEFT JOIN partymst delPm WITH (NOLOCK) ON pom.PO_DelCD = delPm.P_Code
+                LEFT JOIN STOREMST sm WITH (NOLOCK) ON pom.P_Str_Code = sm.STR_CODE
+                LEFT JOIN LABOURMST lm WITH (NOLOCK) ON pom.Dept_Code = lm.LAB_CODE
+                LEFT JOIN BROKERMST bm WITH (NOLOCK) ON pom.POM_BrCode = bm.BR_CODE
                 WHERE LTRIM(RTRIM(pom.Po_No)) = @PoNo;";
 
             const string itemsSql = @"
@@ -165,13 +158,13 @@ namespace MMSERP.Api.Repositories
                        ISNULL(pod.POD_MakeID, 0) AS PodMakeId, ISNULL(makerLoc.LOCATION, '') AS MakerName,
                        ISNULL(pod.POD_ConvUOM, 0) AS PodConvUom, ISNULL(convU.UNIT_NAME, '') AS ConvUnitName,
                        ISNULL(pod.POD_ConvQty, 0) AS PodConvQty, CAST(ISNULL(pod.closePO, 0) AS BIT) AS ClosePO
-                FROM Pur_Ordr_Det pod
-                LEFT JOIN ITEMMST im ON pod.I_Code = im.I_Code
-                LEFT JOIN UNITMST um ON pod.UOM = um.UNIT_CODE
-                LEFT JOIN KHATAMST km ON pod.Kh_Code = km.KH_CODE
-                LEFT JOIN LABOURMST lm ON pod.DEP_CODE = lm.LAB_CODE
-                LEFT JOIN UNITMST convU ON pod.POD_ConvUOM = convU.UNIT_CODE
-                LEFT JOIN LOCATIONMST makerLoc ON pod.POD_MakeID = makerLoc.LOC_CODE AND makerLoc.MODE = 'MAKER'
+                FROM Pur_Ordr_Det pod WITH (NOLOCK)
+                LEFT JOIN ITEMMST im WITH (NOLOCK) ON pod.I_Code = im.I_Code
+                LEFT JOIN UNITMST um WITH (NOLOCK) ON pod.UOM = um.UNIT_CODE
+                LEFT JOIN KHATAMST km WITH (NOLOCK) ON pod.Kh_Code = km.KH_CODE
+                LEFT JOIN LABOURMST lm WITH (NOLOCK) ON pod.DEP_CODE = lm.LAB_CODE
+                LEFT JOIN UNITMST convU WITH (NOLOCK) ON pod.POD_ConvUOM = convU.UNIT_CODE
+                LEFT JOIN LOCATIONMST makerLoc WITH (NOLOCK) ON pod.POD_MakeID = makerLoc.LOC_CODE AND makerLoc.MODE = 'MAKER'
                 WHERE LTRIM(RTRIM(pod.po_no)) = @PoNo
                 ORDER BY pod.SrNo;";
 
@@ -184,24 +177,25 @@ namespace MMSERP.Api.Repositories
                            ELSE CAST(1 AS SMALLINT) 
                        END AS AddLess,
                        ISNULL(cm.EXP, '') AS Exp, ISNULL(cd.Remark, '') AS Remark
-                FROM ChargesDet cd
-                LEFT JOIN CHARGESMST cm ON cd.Chg_Id = cm.CHG_ID
+                FROM ChargesDet cd WITH (NOLOCK)
+                LEFT JOIN CHARGESMST cm WITH (NOLOCK) ON cd.Chg_Id = cm.CHG_ID
                 WHERE LTRIM(RTRIM(cd.Code)) = @PoNo AND cd.Mode = 'PURCHASE'
                 ORDER BY cm.PRIORITY;";
 
             const string conditionsSql = @"
                 SELECT ConId AS ConId, ISNULL(Con_No, 0) AS ConNo, Code AS Code, '' AS ConditionText
-                FROM ConditionDet
+                FROM ConditionDet WITH (NOLOCK)
                 WHERE LTRIM(RTRIM(Code)) = @PoNo
                 ORDER BY Con_No;";
 
             using var conn = CreateConnection();
-            var header = await conn.QueryFirstOrDefaultAsync<PurchaseOrderHeaderDto>(headerSql, new { PoNo = poNo });
+            using var multi = await conn.QueryMultipleAsync($"{headerSql}\n{itemsSql}\n{chargesSql}\n{conditionsSql}", new { PoNo = poNo });
+            var header = await multi.ReadFirstOrDefaultAsync<PurchaseOrderHeaderDto>();
             if (header == null) return null;
 
-            header.Items = (await conn.QueryAsync<PurchaseOrderItemDto>(itemsSql, new { PoNo = poNo })).ToList();
-            header.Charges = (await conn.QueryAsync<PurchaseOrderChargeDto>(chargesSql, new { PoNo = poNo })).ToList();
-            header.Conditions = (await conn.QueryAsync<PurchaseOrderConditionDto>(conditionsSql, new { PoNo = poNo })).ToList();
+            header.Items = (await multi.ReadAsync<PurchaseOrderItemDto>()).ToList();
+            header.Charges = (await multi.ReadAsync<PurchaseOrderChargeDto>()).ToList();
+            header.Conditions = (await multi.ReadAsync<PurchaseOrderConditionDto>()).ToList();
 
             return header;
         }
