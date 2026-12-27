@@ -43,7 +43,11 @@ class NavigationDrawerWidget extends StatelessWidget {
                     final items = [
                       ..._menuItems,
                       if (isAdmin)
-                        const _MenuItem(icon: Icons.manage_accounts_outlined, label: 'User Management'),
+                        const _MenuItem(
+                          pageIndex: 8,
+                          icon: Icons.manage_accounts_outlined,
+                          label: 'User Management',
+                        ),
                     ];
                     return Expanded(
                       child: ListView.separated(
@@ -52,13 +56,13 @@ class NavigationDrawerWidget extends StatelessWidget {
                         separatorBuilder: (_, index) => const SizedBox(height: 3),
                         itemBuilder: (context, index) {
                           final item = items[index];
-                          final selected = index == currentIndex;
+                          final selected = item.pageIndex == currentIndex;
                           return _DrawerItem(
                             icon: item.icon,
                             label: item.label,
                             selected: selected,
                             onTap: () {
-                              onItemSelected(index);
+                              onItemSelected(item.pageIndex);
                               Navigator.of(context).pop();
                             },
                           );
@@ -157,20 +161,21 @@ class NavigationDrawerWidget extends StatelessWidget {
 }
 
 class _MenuItem {
+  final int pageIndex;
   final IconData icon;
   final String label;
-  const _MenuItem({required this.icon, required this.label});
+  const _MenuItem({
+    required this.pageIndex,
+    required this.icon,
+    required this.label,
+  });
 }
 
 const List<_MenuItem> _menuItems = [
-  _MenuItem(icon: Icons.home_outlined, label: 'Dashboard'),
-  _MenuItem(icon: Icons.inventory_2_outlined, label: 'Master'),
-  _MenuItem(icon: Icons.receipt_long_outlined, label: 'Transaction'),
-  _MenuItem(icon: Icons.bar_chart_rounded, label: 'Reports'),
-  _MenuItem(icon: Icons.all_inbox_outlined, label: 'Box Register'),
-  _MenuItem(icon: Icons.handyman_outlined, label: 'Tools'),
-  _MenuItem(icon: Icons.update_rounded, label: 'Live Updates'),
-  _MenuItem(icon: Icons.download_outlined, label: 'Download'),
+  _MenuItem(pageIndex: 0, icon: Icons.home_outlined, label: 'Dashboard'),
+  _MenuItem(pageIndex: 1, icon: Icons.inventory_2_outlined, label: 'Master'),
+  _MenuItem(pageIndex: 2, icon: Icons.receipt_long_outlined, label: 'Transaction'),
+  // Hidden unbuilt modules: Reports (3), Box Register (4), Tools (5), Live Updates (6), Download (7)
 ];
 
 class _DrawerItem extends StatefulWidget {

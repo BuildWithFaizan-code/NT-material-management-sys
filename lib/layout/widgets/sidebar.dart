@@ -164,61 +164,9 @@ class Sidebar extends StatelessWidget {
             onItemSelected(2);
           },
         ),
-        const SizedBox(height: 2),
+        // Hidden unbuilt modules (Reports [3], Box Register [4], Tools [5], Live Updates [6], Download [7])
+        // Kept intact in layout routing and hidden from frontend navigation until built.
 
-        // Index 3: Reports
-        _ModernSidebarItem(
-          icon: Icons.bar_chart_rounded,
-          label: 'Reports',
-          selected: currentIndex == 3,
-          onTap: () {
-            onItemSelected(3);
-          },
-        ),
-        const SizedBox(height: 2),
-
-        // Index 4: Box Register
-        _ModernSidebarItem(
-          icon: Icons.all_inbox_outlined,
-          label: 'Box Register',
-          selected: currentIndex == 4,
-          onTap: () {
-            onItemSelected(4);
-          },
-        ),
-        const SizedBox(height: 2),
-
-        // Index 5: Tools
-        _ModernSidebarItem(
-          icon: Icons.handyman_outlined,
-          label: 'Tools',
-          selected: currentIndex == 5,
-          onTap: () {
-            onItemSelected(5);
-          },
-        ),
-        const SizedBox(height: 2),
-
-        // Index 6: Live Updates
-        _ModernSidebarItem(
-          icon: Icons.update_rounded,
-          label: 'Live Updates',
-          selected: currentIndex == 6,
-          onTap: () {
-            onItemSelected(6);
-          },
-        ),
-        const SizedBox(height: 2),
-
-        // Index 7: Download
-        _ModernSidebarItem(
-          icon: Icons.download_outlined,
-          label: 'Download',
-          selected: currentIndex == 7,
-          onTap: () {
-            onItemSelected(7);
-          },
-        ),
         // Index 8: User Management (Admin Only)
         // NOTE: Hiding this nav item is a UX convenience only. Real enforcement is the
         // backend PermissionAuthorizationFilter and [Authorize(Policy = "AdminOnly")].

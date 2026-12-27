@@ -100,66 +100,21 @@ class ModernCollapsedRail extends StatelessWidget {
                         isSelected: currentIndex == 2,
                         onTap: () => onItemSelected(2),
                       ),
-                      const SizedBox(height: 8),
 
-                      // 3: Reports
-                      _RailIconButton(
-                        icon: Icons.bar_chart_rounded,
-                        tooltip: 'Reports',
-                        isSelected: currentIndex == 3,
-                        onTap: () => onItemSelected(3),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Vertical Tree Line Separator from reference image
-                      Container(
-                        width: 1.2,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: ModernNavbarTheme.connectorLine,
-                          borderRadius: BorderRadius.circular(1),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // 4: Box Register
-                      _RailIconButton(
-                        icon: Icons.all_inbox_outlined,
-                        tooltip: 'Box Register',
-                        isSelected: currentIndex == 4,
-                        onTap: () => onItemSelected(4),
-                      ),
-                      const SizedBox(height: 8),
-
-                      // 5: Tools
-                      _RailIconButton(
-                        icon: Icons.handyman_outlined,
-                        tooltip: 'Tools',
-                        isSelected: currentIndex == 5,
-                        onTap: () => onItemSelected(5),
-                      ),
-                      const SizedBox(height: 8),
-
-                      // 6: Live Updates
-                      _RailIconButton(
-                        icon: Icons.update_rounded,
-                        tooltip: 'Live Updates',
-                        isSelected: currentIndex == 6,
-                        onTap: () => onItemSelected(6),
-                      ),
-                      const SizedBox(height: 8),
-
-                      // 7: Download
-                      _RailIconButton(
-                        icon: Icons.download_outlined,
-                        tooltip: 'Download',
-                        isSelected: currentIndex == 7,
-                        onTap: () => onItemSelected(7),
-                      ),
+                      // Hidden unbuilt modules: Reports (3), Box Register (4), Tools (5), Live Updates (6), Download (7)
 
                       // 8: User Management (Admin Only)
                       if (AuthService.instance.currentUser?.isAdmin ?? false) ...[
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: 1.2,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: ModernNavbarTheme.connectorLine,
+                            borderRadius: BorderRadius.circular(1),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
                         _RailIconButton(
                           icon: Icons.manage_accounts_outlined,
                           tooltip: 'User Management',

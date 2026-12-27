@@ -7,10 +7,12 @@ import 'expandable_nav_accordion.dart';
 class TransactionMenuEntry {
   final String title;
   final IconData icon;
+  final bool isBuilt;
 
   const TransactionMenuEntry({
     required this.title,
     required this.icon,
+    this.isBuilt = false,
   });
 }
 
@@ -28,6 +30,8 @@ class TransactionSubSection {
 }
 
 /// The complete, ordered list of Transaction sub-sections and menu entries.
+/// Unbuilt screens have `isBuilt: false` (default) so they remain defined in code
+/// while staying hidden in the frontend navigation until implemented.
 const List<TransactionSubSection> transactionSubSections = [
   // Unlabeled top group — no section header
   TransactionSubSection(
@@ -36,6 +40,7 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Bill of Material (BOM)',
         icon: Icons.account_tree_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Production Order',
@@ -44,6 +49,7 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'BOM Followup',
         icon: Icons.timeline_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Production Order Close',
@@ -80,10 +86,12 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Create Indent',
         icon: Icons.note_add_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Indent Approval',
         icon: Icons.approval_outlined,
+        isBuilt: true,
       ),
     ],
   ),
@@ -118,10 +126,12 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Generate Sales Order',
         icon: Icons.add_shopping_cart_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Release Sales Order',
         icon: Icons.shopping_cart_checkout_outlined,
+        isBuilt: true,
       ),
     ],
   ),
@@ -134,14 +144,17 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Generate Purchase Order',
         icon: Icons.shopping_basket_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Release Purchase Order',
         icon: Icons.mark_email_read_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'PO Advance Entry',
         icon: Icons.payments_outlined,
+        isBuilt: true,
       ),
     ],
   ),
@@ -165,10 +178,12 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Gate Entry Manager',
         icon: Icons.sensor_door_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Material Receipt',
         icon: Icons.receipt_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Inter Company Inward',
@@ -207,10 +222,12 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Stock Transfer',
         icon: Icons.swap_horiz_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'Issue Manager',
         icon: Icons.output_outlined,
+        isBuilt: true,
       ),
       TransactionMenuEntry(
         title: 'WIP Approval',
@@ -219,6 +236,7 @@ const List<TransactionSubSection> transactionSubSections = [
       TransactionMenuEntry(
         title: 'Material Return From/To',
         icon: Icons.replay_outlined,
+        isBuilt: true,
       ),
     ],
   ),
@@ -357,8 +375,9 @@ class TransactionNavItem extends StatelessWidget {
 
     for (final section in transactionSubSections) {
       if (section.sectionTitle == null) {
-        // Unlabeled group / standalone items: render directly
+        // Unlabeled group / standalone items: render directly (built screens only)
         final visibleItems = section.items.where((item) {
+          if (!item.isBuilt) return false;
           if (isAdmin || perms == null) return true;
           return perms.canViewModule(item.title);
         }).toList();
@@ -375,8 +394,9 @@ class TransactionNavItem extends StatelessWidget {
           );
         }
       } else {
-        // Sub-section with dropdown
+        // Sub-section with dropdown (built screens only)
         final visibleItems = section.items.where((item) {
+          if (!item.isBuilt) return false;
           if (isAdmin || perms == null) return true;
           return perms.canViewModule(item.title);
         }).toList();
