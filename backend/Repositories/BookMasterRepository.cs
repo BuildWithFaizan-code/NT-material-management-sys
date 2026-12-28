@@ -48,7 +48,7 @@ namespace MMSERP.Api.Repositories
                     ISNULL(JOB_ISSUE, '') AS JobIssue,
                     ISNULL(JOB_RECEIPT, '') AS JobReceipt
                 FROM BOOKMST 
-                ORDER BY BOOK_NAME;";
+                ORDER BY BookName;";
             return await connection.QueryAsync<BookMasterSummaryDto>(sql);
         }
 
@@ -64,7 +64,7 @@ namespace MMSERP.Api.Repositories
                     ISNULL(JOB_ISSUE, '') AS JobIssue, 
                     ISNULL(JOB_RECEIPT, '') AS JobReceipt 
                 FROM BOOKMST 
-                ORDER BY BOOK_NAME;";
+                ORDER BY BookName;";
             
             var books = (await connection.QueryAsync<BookDetailDto>(booksSql)).ToList();
 

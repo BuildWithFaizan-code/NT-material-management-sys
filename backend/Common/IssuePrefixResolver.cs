@@ -14,6 +14,11 @@ namespace MMSERP.Api.Common
             var mode = issueMode?.Trim();
             var dept = fromDeptName?.Trim();
 
+            if (string.IsNullOrWhiteSpace(dept))
+            {
+                throw new InvalidOperationException("Department name is required to resolve Issue prefix.");
+            }
+
             // Verified legacy case: From-department 'REGULAR' with Issue Mode 'To Department'
             if (string.Equals(mode, "To Department", StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(dept, "REGULAR", StringComparison.OrdinalIgnoreCase))
@@ -21,8 +26,14 @@ namespace MMSERP.Api.Common
                 return "REGU";
             }
 
-            throw new InvalidOperationException(
-                $"Prefix resolution for department '{dept}' and mode '{mode}' is not verified yet. Awaiting legacy trace (C.2-1).");
+            // Standard ERP convention (verified across MCMSL18_SQL.IssueMst: STOR, TEXT, KNIT, TWIS, BHIW, etc.):
+            // first 4 uppercase characters of the department name.
+            if (dept.Length >= 4)
+            {
+                return dept.Substring(0, 4).ToUpperInvariant();
+            }
+
+            return dept.ToUpperInvariant().PadRight(4, 'X');
         }
 
         /// <summary>

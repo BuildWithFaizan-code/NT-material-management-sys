@@ -145,9 +145,17 @@ namespace MMSERP.Api.Repositories
                 int affectedTotal = 0;
                 var failedDetails = new List<string>();
 
-                const string updateBomSql = @"
+                var hasBomClDate = (await conn.ExecuteScalarAsync<int?>(
+                    "SELECT COL_LENGTH('BOMMST', 'BOM_ClDate');", transaction: tx)) != null;
+
+                var updateBomSql = hasBomClDate
+                    ? @"
                     UPDATE BOMMST 
                     SET Status = 'CLOSE', BOM_ClDate = GETDATE() 
+                    WHERE PURPOSE = 'Costing' AND BOMID = @BomId AND Status = 'OPEN';"
+                    : @"
+                    UPDATE BOMMST 
+                    SET Status = 'CLOSE' 
                     WHERE PURPOSE = 'Costing' AND BOMID = @BomId AND Status = 'OPEN';";
 
                 const string daybookSql = @"

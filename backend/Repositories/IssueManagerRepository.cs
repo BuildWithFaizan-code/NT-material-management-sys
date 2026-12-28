@@ -118,6 +118,11 @@ namespace MMSERP.Api.Repositories
             return $"{prefix}/{newSeq:D6}/{fySuffix:D2}";
         }
 
+        private sealed class StockCatalogQueryRow : StockCatalogItemDto
+        {
+            public int TotalRowCount { get; set; }
+        }
+
         public async Task<StockCatalogPagedResultDto> GetStockCatalogAsync(
             DateTime date, int sourceDept, int sourceStore, int sourceDiv, string? searchQuery, int page, int pageSize)
         {
@@ -127,58 +132,70 @@ namespace MMSERP.Api.Repositories
             var safePageSize = pageSize < 1 ? 50 : (pageSize > 200 ? 200 : pageSize);
             var offset = (safePage - 1) * safePageSize;
 
-            const string sql = @"
-                SELECT 
-                    IM.I_CODE AS ItemCode,
-                    IM.I_NAME1 AS ItemName,
-                    ISNULL(R.MRGNO, '') AS MrgNo,
-                    ISNULL(R.MAT_GRADE, '') AS Grade,
-                    ISNULL(R.MAT_SHADE, '') AS Shade,
-                    ISNULL(MAX(IMR_MAKER), '') AS Maker,
-                    ISNULL(UM.UNIT_CODE, 0) AS UnitCode,
+            var storeFilter = sourceStore > 0 ? " AND R.STORE_ID = @SourceStore" : string.Empty;
+            var divFilter = sourceDiv > 0 ? " AND R.KH_CODE = @SourceDiv AND R.STK_DIVID = @SourceDiv" : string.Empty;
+            var searchFilter = !string.IsNullOrWhiteSpace(searchQuery)
+                ? " WHERE (IM.I_CODE LIKE '%' + @Search + '%' OR IM.I_NAME1 LIKE '%' + @Search + '%')"
+                : string.Empty;
+
+            var sql = $@"
+                ;WITH StockAgg AS (
+                    SELECT
+                        R.I_CODE,
+                        ISNULL(R.MRGNO, '') AS MrgNo,
+                        ISNULL(R.MAT_GRADE, '') AS Grade,
+                        ISNULL(R.MAT_SHADE, '') AS Shade,
+                        ISNULL(R.MAT_UNIT, 0) AS UnitCode,
+                        ISNULL(R.MAT_OTHER, '') AS MatType,
+                        SUM(ISNULL(R.STKPCS, 0)) AS Pcs,
+                        SUM(ISNULL(R.AMT, 0)) AS TotalAmt,
+                        ROUND(SUM(ISNULL(R.I_QTY, 0)), 3) AS Stock,
+                        SUM(ISNULL(R.STKCOPS, 0)) AS Meter
+                    FROM STOCKREGNEW AS R WITH (NOLOCK)
+                    WHERE R.SR_STK = 'Y'
+                      AND R.DT <= @Date{storeFilter}{divFilter}
+                    GROUP BY
+                        R.I_CODE, ISNULL(R.MRGNO, ''), ISNULL(R.MAT_GRADE, ''),
+                        ISNULL(R.MAT_SHADE, ''), ISNULL(R.MAT_UNIT, 0), ISNULL(R.MAT_OTHER, '')
+                    HAVING ROUND(SUM(ISNULL(R.I_QTY, 0)), 3) <> 0
+                ),
+                Paged AS (
+                    SELECT
+                        IM.I_CODE AS ItemCode,
+                        IM.I_NAME1 AS ItemName,
+                        ISNULL(IM.I_BLOCK, '') AS IBlock,
+                        S.MrgNo, S.Grade, S.Shade, S.UnitCode, S.MatType,
+                        S.Pcs, S.TotalAmt, S.Stock, S.Meter,
+                        COUNT(1) OVER() AS TotalRowCount
+                    FROM StockAgg AS S
+                    INNER JOIN ITEMMST AS IM WITH (NOLOCK) ON IM.I_CODE = S.I_CODE{searchFilter}
+                    ORDER BY IM.I_NAME1
+                    OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+                )
+                SELECT
+                    P.ItemCode,
+                    P.ItemName,
+                    P.MrgNo,
+                    P.Grade,
+                    P.Shade,
+                    ISNULL((SELECT MAX(Y.IMR_MAKER) FROM ITEMMARGE Y WITH (NOLOCK) WHERE Y.I_CODE = P.ItemCode AND Y.IMR_MRGNO = P.MrgNo), '') AS Maker,
+                    ISNULL(UM.UNIT_CODE, P.UnitCode) AS UnitCode,
                     ISNULL(UM.UNIT_NAME, '') AS UnitName,
-                    SUM(STKPCS) AS Pcs,
-                    ROUND(SUM(AMT) / CASE WHEN ROUND(SUM(R.I_QTY), 3) = 0 THEN 1 ELSE ROUND(SUM(R.I_QTY), 3) END, 3) AS Rate,
-                    ROUND(SUM(R.I_QTY), 3) AS Stock,
-                    ISNULL(I_BLOCK, '') AS IBlock,
-                    ISNULL(SIM_BIN, '') AS SimBin,
-                    SUM(STKCOPS) AS Meter,
-                    ISNULL(R.MAT_OTHER, '') AS MatType
-                FROM ITEMMST AS IM 
-                LEFT OUTER JOIN CATEGORYMST AS CM ON CM.CAT_CODE = IM.I_CID 
-                LEFT JOIN STOCKREGNEW AS R ON R.I_CODE = IM.I_CODE 
-                LEFT JOIN UNITMST AS UM ON R.MAT_UNIT = UM.UNIT_CODE 
-                LEFT JOIN SUBITEMMST AS D ON IM.I_CODE = D.SIM_CODE 
-                LEFT JOIN ITEMMARGE AS Y ON (R.MRGNO = Y.IMR_MRGNO) AND (IM.I_CODE = Y.I_CODE) 
-                LEFT JOIN PARTYMST AS PM ON R.PR_ID = PM.P_CODE  
-                LEFT JOIN SKUMST AS Z ON IM.I_CODE = Z.SKU_CODE 
-                WHERE R.SR_STK = 'Y'   
-                  AND R.DT <= @Date
-                  AND (@SourceStore = 0 OR R.STORE_ID = @SourceStore)
-                  AND (@SourceDiv = 0 OR (R.KH_CODE = @SourceDiv AND R.STK_DIVID = @SourceDiv))
-                  AND (@Search IS NULL OR @Search = '' OR IM.I_CODE LIKE '%' + @Search + '%' OR IM.I_NAME1 LIKE '%' + @Search + '%')
-                GROUP BY 
-                    IM.I_NAME1, IM.I_CODE, UM.UNIT_CODE, UM.UNIT_NAME, I_BLOCK, I_PNET, SIM_BIN, 
-                    R.MRGNO, R.MAT_GRADE, R.MAT_SHADE, R.MAT_OTHER  
-                HAVING ROUND(SUM(R.I_QTY), 3) <> 0
-                ORDER BY IM.I_NAME1
-                OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY";
+                    P.Pcs,
+                    ROUND(P.TotalAmt / CASE WHEN P.Stock = 0 THEN 1 ELSE P.Stock END, 3) AS Rate,
+                    P.Stock,
+                    P.IBlock,
+                    ISNULL(D.SIM_BIN, '') AS SimBin,
+                    P.Meter,
+                    P.MatType,
+                    P.TotalRowCount
+                FROM Paged AS P
+                LEFT JOIN UNITMST AS UM WITH (NOLOCK) ON UM.UNIT_CODE = P.UnitCode
+                LEFT JOIN SUBITEMMST AS D WITH (NOLOCK) ON D.SIM_CODE = P.ItemCode
+                ORDER BY P.ItemName
+                OPTION (RECOMPILE);";
 
-            const string sqlCount = @"
-                SELECT COUNT(1) FROM (
-                    SELECT IM.I_CODE
-                    FROM ITEMMST AS IM 
-                    LEFT JOIN STOCKREGNEW AS R ON R.I_CODE = IM.I_CODE 
-                    WHERE R.SR_STK = 'Y'   
-                      AND R.DT <= @Date
-                      AND (@SourceStore = 0 OR R.STORE_ID = @SourceStore)
-                      AND (@SourceDiv = 0 OR (R.KH_CODE = @SourceDiv AND R.STK_DIVID = @SourceDiv))
-                      AND (@Search IS NULL OR @Search = '' OR IM.I_CODE LIKE '%' + @Search + '%' OR IM.I_NAME1 LIKE '%' + @Search + '%')
-                    GROUP BY IM.I_NAME1, IM.I_CODE, R.MRGNO, R.MAT_GRADE, R.MAT_SHADE, R.MAT_OTHER  
-                    HAVING ROUND(SUM(R.I_QTY), 3) <> 0
-                ) AS SubQuery";
-
-            var items = (await conn.QueryAsync<StockCatalogItemDto>(sql, new
+            var rows = (await conn.QueryAsync<StockCatalogQueryRow>(sql, new
             {
                 Date = date.Date,
                 SourceDiv = sourceDiv,
@@ -186,19 +203,13 @@ namespace MMSERP.Api.Repositories
                 Search = string.IsNullOrWhiteSpace(searchQuery) ? null : searchQuery.Trim(),
                 Offset = offset,
                 PageSize = safePageSize
-            })).ToList();
+            }, commandTimeout: 60)).ToList();
 
-            var totalCount = await conn.ExecuteScalarAsync<int>(sqlCount, new
-            {
-                Date = date.Date,
-                SourceDiv = sourceDiv,
-                SourceStore = sourceStore,
-                Search = string.IsNullOrWhiteSpace(searchQuery) ? null : searchQuery.Trim()
-            });
+            var totalCount = rows.Count > 0 ? rows[0].TotalRowCount : 0;
 
             return new StockCatalogPagedResultDto
             {
-                Items = items,
+                Items = rows.Cast<StockCatalogItemDto>().ToList(),
                 TotalCount = totalCount
             };
         }
