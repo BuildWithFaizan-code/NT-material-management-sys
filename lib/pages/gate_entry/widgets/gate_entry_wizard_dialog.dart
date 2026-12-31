@@ -249,55 +249,57 @@ class _GateEntryWizardDialogState extends State<GateEntryWizardDialog> {
     );
   }
 
+  void _applyPoSelectionResult(GateEntryPoSelectionResult result) {
+    setState(() {
+      // Auto-fill supplier header details if not already selected or matching PO supplier
+      if (_selectedPartyCode == 0 || _selectedPartyCode != result.poSummary.partyCode) {
+        _selectedPartyCode = result.poSummary.partyCode;
+        _supplierNameCtrl.text = result.poSummary.partyName;
+        _supplierGstin = result.poSummary.gstin;
+        _supplierAddress = result.poSummary.address;
+      }
+
+      // If user clicked SELECT PO while in Direct/LR mode, auto-switch to PO mode so PO columns display
+      if (!GateEntryModeSchema.hasPoColumn(_selectedMode)) {
+        _selectedMode = 'PO';
+      }
+
+      // Append selected PO lines (avoid duplicate P_Id from same PO)
+      for (final poLine in result.selectedLines) {
+        final alreadyExists = _lines.any((l) => l.poNo == poLine.poNo && l.pId == poLine.pId && poLine.pId > 0);
+        if (!alreadyExists) {
+          _lines.add(
+            GateEntryLine(
+              srNo: _lines.length + 1,
+              pId: poLine.pId,
+              poNo: poLine.poNo,
+              itemCode: poLine.itemCode,
+              itemName: poLine.itemName,
+              uom: poLine.unitCode,
+              uqc: poLine.unitName,
+              khCode: poLine.khCode,
+              departmentName: poLine.departmentName,
+              mergeNo: poLine.mergeNo,
+              poQty: poLine.poQty,
+              pendQty: poLine.pendQty,
+              qty: poLine.pendQty,
+            ),
+          );
+        }
+      }
+      _resequenceLines();
+      _step1Error = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateGridScrollArrows());
+  }
+
   void _openPoSelectionModal() {
     showDialog(
       context: context,
       builder: (_) => GateEntryPoSelectionModal(
         service: widget.service,
         filterPartyCode: _selectedPartyCode > 0 ? _selectedPartyCode : null,
-        onConfirm: (result) {
-          setState(() {
-            // Auto-fill supplier header details if not already selected or matching PO supplier
-            if (_selectedPartyCode == 0 || _selectedPartyCode != result.poSummary.partyCode) {
-              _selectedPartyCode = result.poSummary.partyCode;
-              _supplierNameCtrl.text = result.poSummary.partyName;
-              _supplierGstin = result.poSummary.gstin;
-              _supplierAddress = result.poSummary.address;
-            }
-
-            // If user clicked SELECT PO while in Direct/LR mode, auto-switch to PO mode so PO columns display
-            if (!GateEntryModeSchema.hasPoColumn(_selectedMode)) {
-              _selectedMode = 'PO';
-            }
-
-            // Append selected PO lines (avoid duplicate P_Id from same PO)
-            for (final poLine in result.selectedLines) {
-              final alreadyExists = _lines.any((l) => l.poNo == poLine.poNo && l.pId == poLine.pId && poLine.pId > 0);
-              if (!alreadyExists) {
-                _lines.add(
-                  GateEntryLine(
-                    srNo: _lines.length + 1,
-                    pId: poLine.pId,
-                    poNo: poLine.poNo,
-                    itemCode: poLine.itemCode,
-                    itemName: poLine.itemName,
-                    uom: poLine.unitCode,
-                    uqc: poLine.unitName,
-                    khCode: poLine.khCode,
-                    departmentName: poLine.departmentName,
-                    mergeNo: poLine.mergeNo,
-                    poQty: poLine.poQty,
-                    pendQty: poLine.pendQty,
-                    qty: poLine.pendQty,
-                  ),
-                );
-              }
-            }
-            _resequenceLines();
-            _step1Error = null;
-          });
-          WidgetsBinding.instance.addPostFrameCallback((_) => _updateGridScrollArrows());
-        },
+        onConfirm: _applyPoSelectionResult,
       ),
     );
   }
@@ -311,6 +313,18 @@ class _GateEntryWizardDialogState extends State<GateEntryWizardDialog> {
         initialLine: editIndex != null ? _lines[editIndex] : null,
         departments: widget.lookups.departments,
         service: widget.service,
+        filterPartyCode: _selectedPartyCode > 0 ? _selectedPartyCode : null,
+        onSupplierSelected: (poSummary) {
+          if (_selectedPartyCode == 0 || _selectedPartyCode != poSummary.partyCode) {
+            setState(() {
+              _selectedPartyCode = poSummary.partyCode;
+              _supplierNameCtrl.text = poSummary.partyName;
+              _supplierGstin = poSummary.gstin;
+              _supplierAddress = poSummary.address;
+            });
+          }
+        },
+        onPoMultiSelected: _applyPoSelectionResult,
       ),
     );
 

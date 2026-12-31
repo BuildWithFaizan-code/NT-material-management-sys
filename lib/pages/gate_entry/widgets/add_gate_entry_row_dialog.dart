@@ -3,6 +3,7 @@ import '../../../design/app_colors.dart';
 import '../gate_entry_models.dart';
 import '../gate_entry_service.dart';
 import 'gate_entry_item_lookup_modal.dart';
+import 'gate_entry_po_selection_modal.dart';
 
 /// Medium Add/Edit Row Modal with STRICT 1:1 column-to-field parity:
 /// - Direct Mode: 8 fields (Srl., P_ID, Item_Code, Item Name, UQC, Department, Merge_No, Qty)
@@ -15,6 +16,9 @@ class AddGateEntryRowDialog extends StatefulWidget {
   final GateEntryLine? initialLine;
   final List<GateEntryLookupItem> departments;
   final GateEntryService service;
+  final int? filterPartyCode;
+  final ValueChanged<GateEntryPendingPoSummary>? onSupplierSelected;
+  final ValueChanged<GateEntryPoSelectionResult>? onPoMultiSelected;
 
   const AddGateEntryRowDialog({
     super.key,
@@ -23,6 +27,9 @@ class AddGateEntryRowDialog extends StatefulWidget {
     this.initialLine,
     required this.departments,
     required this.service,
+    this.filterPartyCode,
+    this.onSupplierSelected,
+    this.onPoMultiSelected,
   });
 
   @override
@@ -90,6 +97,49 @@ class _AddGateEntryRowDialogState extends State<AddGateEntryRowDialog> {
     _pendQtyCtrl.dispose();
     _qtyCtrl.dispose();
     super.dispose();
+  }
+
+  void _openPoLookup() {
+    showDialog(
+      context: context,
+      builder: (_) => GateEntryPoSelectionModal(
+        service: widget.service,
+        filterPartyCode: widget.filterPartyCode,
+        onConfirm: (result) {
+          if (result.selectedLines.isEmpty) return;
+
+          // If adding a new row and user selected multiple PO items, pass all directly to parent grid
+          if (widget.initialLine == null &&
+              result.selectedLines.length > 1 &&
+              widget.onPoMultiSelected != null) {
+            widget.onPoMultiSelected!(result);
+            if (mounted) Navigator.of(context).pop();
+            return;
+          }
+
+          final poLine = result.selectedLines.first;
+          widget.onSupplierSelected?.call(result.poSummary);
+
+          setState(() {
+            _pIdCtrl.text = '${poLine.pId}';
+            _poNoCtrl.text = poLine.poNo;
+            _itemCodeCtrl.text = poLine.itemCode;
+            _itemNameCtrl.text = poLine.itemName;
+            _uqcCtrl.text = poLine.unitName;
+            _uomCode = poLine.unitCode;
+            if (poLine.khCode > 0) {
+              _selectedKhCode = poLine.khCode;
+              _selectedDeptName = poLine.departmentName;
+            }
+            _mergeNoCtrl.text = poLine.mergeNo;
+            _poQtyCtrl.text = poLine.poQty.toStringAsFixed(2);
+            _pendQtyCtrl.text = poLine.pendQty.toStringAsFixed(2);
+            _qtyCtrl.text = poLine.pendQty.toStringAsFixed(2);
+            _validationError = null;
+          });
+        },
+      ),
+    );
   }
 
   void _openItemLookup() {
@@ -290,7 +340,21 @@ class _AddGateEntryRowDialogState extends State<AddGateEntryRowDialog> {
                               child: _buildTextField(
                                 label: 'PO No.',
                                 controller: _poNoCtrl,
+                                readOnly: true,
+                                hintText: 'Click to select PO...',
                                 icon: Icons.receipt_long_outlined,
+                                onTap: _openPoLookup,
+                                suffixIcon: IconButton(
+                                  onPressed: _openPoLookup,
+                                  tooltip: 'Lookup Pending PO',
+                                  icon: const Icon(
+                                    Icons.search_rounded,
+                                    size: 18,
+                                    color: AppColors.primaryColor,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                ),
                               ),
                             ),
                           ],
@@ -468,6 +532,7 @@ class _AddGateEntryRowDialogState extends State<AddGateEntryRowDialog> {
     String? hintText,
     TextInputType? keyboardType,
     IconData? icon,
+    Widget? suffixIcon,
     VoidCallback? onTap,
   }) {
     return Column(
@@ -485,18 +550,20 @@ class _AddGateEntryRowDialogState extends State<AddGateEntryRowDialog> {
             readOnly: readOnly,
             autofocus: autofocus,
             onTap: onTap,
+            mouseCursor: onTap != null ? SystemMouseCursors.click : null,
             keyboardType: keyboardType,
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,
-              color: readOnly ? const Color(0xFF475569) : const Color(0xFF0F172A),
+              color: (readOnly && onTap == null) ? const Color(0xFF475569) : const Color(0xFF0F172A),
             ),
             decoration: InputDecoration(
               prefixIcon: icon != null ? Icon(icon, size: 16, color: const Color(0xFF64748B)) : null,
+              suffixIcon: suffixIcon,
               hintText: hintText,
               hintStyle: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
               filled: true,
-              fillColor: readOnly ? const Color(0xFFF8FAFC) : Colors.white,
+              fillColor: (readOnly && onTap == null) ? const Color(0xFFF8FAFC) : Colors.white,
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
