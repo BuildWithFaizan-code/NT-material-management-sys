@@ -785,7 +785,7 @@ namespace MMSERP.Api.Repositories
                     ISNULL(gem.ChNo, '') AS ChlnNo,
                     gem.GE_Date AS ChlnDate,
                     ISNULL(ged.SrNo, 1) AS SrNo,
-                    ISNULL(ged.P_id, 0) AS PId,
+                    ISNULL(pod.P_Id, ISNULL(ged.P_id, 0)) AS PId,
                     ISNULL(ged.PO_No, '') AS PoNo,
                     ISNULL(ged.I_Code, '') AS ItemCode,
                     ISNULL(im.I_NAME1, '') AS ItemName,
@@ -803,7 +803,9 @@ namespace MMSERP.Api.Repositories
                 LEFT JOIN ITEMMST AS im WITH (NOLOCK) ON ged.I_Code = im.I_Code
                 LEFT JOIN UNITMST AS um WITH (NOLOCK) ON ged.UOM = um.UNIT_CODE
                 LEFT JOIN KHATAMST AS km WITH (NOLOCK) ON ged.kh_code = km.KH_CODE
-                LEFT JOIN Pur_Ordr_Det AS pod WITH (NOLOCK) ON pod.po_no = ged.PO_no AND pod.P_Id = ged.P_Id
+                LEFT JOIN Pur_Ordr_Det AS pod WITH (NOLOCK)
+                  ON pod.po_no = ged.PO_no
+                 AND (pod.P_Id = ged.P_Id OR (ged.P_Id > 0 AND pod.SrNo = ged.P_Id AND pod.I_Code = ged.I_Code))
                 OUTER APPLY (
                     SELECT SUM(AccQty) AS MrnQty 
                     FROM Material_Rec_Det WITH (NOLOCK)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -15,6 +16,7 @@ namespace MMSERP.Api.Repositories
     {
         private readonly string _connectionString;
         private readonly string _companyName;
+        private static readonly ConcurrentDictionary<string, bool> _isPIdSmallIntCache = new(StringComparer.OrdinalIgnoreCase);
 
         public GateEntryRepository(IConfiguration configuration)
         {
@@ -23,6 +25,61 @@ namespace MMSERP.Api.Repositories
         }
 
         private SqlConnection CreateConnection() => new SqlConnection(_connectionString);
+
+        private async Task<bool> IsGateEntryDetPIdSmallIntAsync(SqlConnection conn, SqlTransaction? trans = null)
+        {
+            if (_isPIdSmallIntCache.TryGetValue(_connectionString, out var cached))
+                return cached;
+
+            const string sql = @"
+                SELECT TOP 1 DATA_TYPE
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_NAME = 'GateEntryDet' AND COLUMN_NAME = 'P_Id'";
+
+            var dataType = (await conn.ExecuteScalarAsync<string>(sql, transaction: trans) ?? string.Empty).Trim();
+            var isSmallInt = dataType.Equals("smallint", StringComparison.OrdinalIgnoreCase) ||
+                             dataType.Equals("tinyint", StringComparison.OrdinalIgnoreCase);
+            _isPIdSmallIntCache[_connectionString] = isSmallInt;
+            return isSmallInt;
+        }
+
+        private static async Task<int> ResolveGateEntryDetPIdAsync(
+            SqlConnection conn,
+            SqlTransaction trans,
+            bool isPIdSmallInt,
+            string poNo,
+            GateEntryLineDto line,
+            int fallbackSrNo)
+        {
+            if (string.IsNullOrWhiteSpace(poNo) || line.PId <= 0)
+                return 0;
+
+            if (!isPIdSmallInt && line.PId <= int.MaxValue)
+                return line.PId;
+
+            if (isPIdSmallInt || line.PId > short.MaxValue)
+            {
+                const string sqlSrNo = @"
+                    SELECT TOP 1 ISNULL(SrNo, 0)
+                    FROM Pur_Ordr_Det WITH (NOLOCK)
+                    WHERE po_no = @PoNo
+                      AND (P_Id = @PId OR (SrNo = @SrNo AND I_Code = @ItemCode))
+                    ORDER BY CASE WHEN P_Id = @PId THEN 0 ELSE 1 END";
+
+                var poSrNo = await conn.ExecuteScalarAsync<int>(sqlSrNo, new
+                {
+                    PoNo = poNo,
+                    PId = line.PId,
+                    SrNo = line.SrNo,
+                    ItemCode = (line.ItemCode ?? string.Empty).Trim()
+                }, trans);
+
+                int resolved = poSrNo > 0 ? poSrNo : (line.SrNo > 0 ? line.SrNo : fallbackSrNo);
+                return Math.Clamp(resolved, 0, short.MaxValue);
+            }
+
+            return line.PId;
+        }
 
         private static (DateTime FyStart, DateTime FyEnd, int FySuffix) GetFinancialYearBounds(DateTime date)
         {
@@ -320,7 +377,11 @@ namespace MMSERP.Api.Repositories
                 OUTER APPLY (
                     SELECT ISNULL(SUM(Qty), 0) AS GateQty
                     FROM GateEntryDet WITH (NOLOCK)
-                    WHERE PO_no = pod.po_no AND P_Id = pod.P_Id
+                    WHERE PO_no = pod.po_no
+                      AND (
+                          P_Id = pod.P_Id
+                          OR (P_Id > 0 AND P_Id = pod.SrNo AND I_Code = pod.I_Code)
+                      )
                 ) AS ge
                 {whereSql}
                 ORDER BY pom.PO_Date DESC, pom.Po_No DESC, pod.SrNo ASC";
@@ -511,7 +572,7 @@ namespace MMSERP.Api.Repositories
 
                 SELECT
                     ISNULL(GED.SrNo, 1) AS SrNo,
-                    ISNULL(GED.P_Id, 0) AS PId,
+                    ISNULL(POD.P_Id, ISNULL(GED.P_Id, 0)) AS PId,
                     ISNULL(GED.PO_no, '') AS PoNo,
                     ISNULL(GED.I_Code, '') AS ItemCode,
                     ISNULL(IM.I_NAME1, '') AS ItemName,
@@ -531,11 +592,19 @@ namespace MMSERP.Api.Repositories
                 LEFT JOIN ITEMMST AS IM WITH (NOLOCK) ON IM.I_Code = GED.I_Code
                 LEFT JOIN UNITMST AS UM WITH (NOLOCK) ON UM.UNIT_CODE = GED.UOM
                 LEFT JOIN KHATAMST AS KM WITH (NOLOCK) ON KM.KH_CODE = GED.KH_Code
-                LEFT JOIN Pur_Ordr_Det AS POD WITH (NOLOCK) ON POD.po_no = GED.PO_no AND POD.P_Id = GED.P_Id
+                LEFT JOIN Pur_Ordr_Det AS POD WITH (NOLOCK)
+                  ON POD.po_no = GED.PO_no
+                 AND (POD.P_Id = GED.P_Id OR (GED.P_Id > 0 AND POD.SrNo = GED.P_Id AND POD.I_Code = GED.I_Code))
                 OUTER APPLY (
                     SELECT ISNULL(SUM(Qty), 0) AS OtherQty
                     FROM GateEntryDet WITH (NOLOCK)
-                    WHERE PO_no = GED.PO_no AND P_Id = GED.P_Id AND ge_no <> @GeNo
+                    WHERE PO_no = GED.PO_no
+                      AND ge_no <> @GeNo
+                      AND (
+                          P_Id = GED.P_Id
+                          OR (POD.P_Id IS NOT NULL AND P_Id = POD.P_Id)
+                          OR (POD.SrNo IS NOT NULL AND POD.SrNo > 0 AND P_Id = POD.SrNo AND I_Code = GED.I_Code)
+                      )
                 ) AS otherGe
                 WHERE GED.ge_no = @GeNo
                 ORDER BY GED.SrNo ASC;";
@@ -652,17 +721,18 @@ namespace MMSERP.Api.Repositories
                     TotQty = totQty,
                     Remark = (request.Remark ?? string.Empty).Trim(),
                     IsBill = request.IsBill,
-                    GateNo = (double)gateNo,
+                    GateNo = gateNo,
                     GemLoc = dbLoc,
                     GemEDate = now,
                     GemUsrName = string.IsNullOrWhiteSpace(userName) ? "ADMIN" : userName.ToUpperInvariant(),
                     GeMode = dbMode,
                     GeTime = request.GeTime,
-                    GeCapMode = (short)request.CapModeCode,
+                    GeCapMode = (short)Math.Clamp(request.CapModeCode, 0, short.MaxValue),
                     StrCode = request.StoreCode > 0 ? request.StoreCode : 1
                 }, trans);
 
                 // 8. Insert Line Details (GateEntryDet)
+                var isPIdSmallInt = await IsGateEntryDetPIdSmallIntAsync(conn, trans);
                 const string sqlInsertDet = @"
                     INSERT INTO GateEntryDet (PO_No, P_id, GE_No, SrNo, I_Code, Qty, UOM, ex3, kh_code, Merge_No)
                     VALUES (@PoNo, @PId, @GeNo, @SrNo, @ItemCode, @Qty, @Uom, @Ex3, @KhCode, @MergeNo)";
@@ -670,25 +740,28 @@ namespace MMSERP.Api.Repositories
                 int srNo = 1;
                 foreach (var line in request.Lines)
                 {
+                    int currentSrNo = srNo++;
                     double effectiveQty = line.Qty > 0 ? line.Qty : line.PendQty;
+                    var poNo = (line.PoNo ?? string.Empty).Trim();
+                    int storedPId = await ResolveGateEntryDetPIdAsync(conn, trans, isPIdSmallInt, poNo, line, currentSrNo);
                     await conn.ExecuteAsync(sqlInsertDet, new
                     {
-                        PoNo = (line.PoNo ?? string.Empty).Trim(),
-                        PId = line.PId,
+                        PoNo = poNo,
+                        PId = isPIdSmallInt ? (object)(short)Math.Clamp(storedPId, 0, short.MaxValue) : storedPId,
                         GeNo = geNo,
-                        SrNo = (short)srNo++,
+                        SrNo = (short)Math.Clamp(currentSrNo, 1, short.MaxValue),
                         ItemCode = (line.ItemCode ?? string.Empty).Trim(),
                         Qty = effectiveQty,
-                        Uom = line.Uom,
+                        Uom = (short)Math.Clamp(line.Uom, 0, short.MaxValue),
                         Ex3 = line.Ex3,
-                        KhCode = line.KhCode,
+                        KhCode = (short)Math.Clamp(line.KhCode, 0, short.MaxValue),
                         MergeNo = (line.MergeNo ?? string.Empty).Trim()
                     }, trans);
 
                     // Sync Pur_Ordr_Det.GENo & IsGE flag when linked to a PO row
-                    if (line.PId > 0 && !string.IsNullOrWhiteSpace(line.PoNo))
+                    if (line.PId > 0 && !string.IsNullOrWhiteSpace(poNo))
                     {
-                        await SyncPoDetailGeFlagAsync(conn, trans, line.PoNo.Trim(), line.PId, geNo);
+                        await SyncPoDetailGeFlagAsync(conn, trans, poNo, line.PId, geNo);
                     }
                 }
 
@@ -738,8 +811,14 @@ namespace MMSERP.Api.Repositories
                     throw new InvalidOperationException($"Gate No. {request.GateNo} already exists for the active financial year.");
 
                 // 4. Track old PO links so we can re-sync IsGE flags after replacing lines
-                var oldPoLinks = (await conn.QueryAsync<(string PoNo, int PId)>(
-                    "SELECT ISNULL(PO_no, '') AS PoNo, ISNULL(P_Id, 0) AS PId FROM GateEntryDet WHERE ge_no = @GeNo AND P_Id > 0",
+                var oldPoLinks = (await conn.QueryAsync<(string PoNo, int PId)>(@"
+                    SELECT ISNULL(ged.PO_no, '') AS PoNo,
+                           ISNULL(pod.P_Id, ISNULL(ged.P_Id, 0)) AS PId
+                    FROM GateEntryDet ged
+                    LEFT JOIN Pur_Ordr_Det pod
+                      ON pod.po_no = ged.PO_no
+                     AND (pod.P_Id = ged.P_Id OR (ged.P_Id > 0 AND pod.SrNo = ged.P_Id AND pod.I_Code = ged.I_Code))
+                    WHERE ged.ge_no = @GeNo AND ISNULL(ged.PO_no, '') <> '' AND (ged.P_Id > 0 OR pod.P_Id IS NOT NULL)",
                     new { GeNo = geNo }, trans)).ToList();
 
                 var partyName = await conn.ExecuteScalarAsync<string>(
@@ -783,18 +862,19 @@ namespace MMSERP.Api.Repositories
                     TotQty = totQty,
                     Remark = (request.Remark ?? string.Empty).Trim(),
                     IsBill = request.IsBill,
-                    GateNo = (double)request.GateNo,
+                    GateNo = request.GateNo,
                     GemEDate = now,
                     GemUsrName = string.IsNullOrWhiteSpace(userName) ? "ADMIN" : userName.ToUpperInvariant(),
                     GeMode = dbMode,
                     GeTime = request.GeTime,
-                    GeCapMode = (short)request.CapModeCode,
+                    GeCapMode = (short)Math.Clamp(request.CapModeCode, 0, short.MaxValue),
                     StrCode = request.StoreCode > 0 ? request.StoreCode : 1
                 }, trans);
 
                 // 6. Replace Details
                 await conn.ExecuteAsync("DELETE FROM GateEntryDet WHERE ge_no = @GeNo", new { GeNo = geNo }, trans);
 
+                var isPIdSmallInt = await IsGateEntryDetPIdSmallIntAsync(conn, trans);
                 const string sqlInsertDet = @"
                     INSERT INTO GateEntryDet (PO_No, P_id, GE_No, SrNo, I_Code, Qty, UOM, ex3, kh_code, Merge_No)
                     VALUES (@PoNo, @PId, @GeNo, @SrNo, @ItemCode, @Qty, @Uom, @Ex3, @KhCode, @MergeNo)";
@@ -804,19 +884,21 @@ namespace MMSERP.Api.Repositories
 
                 foreach (var line in request.Lines)
                 {
+                    int currentSrNo = srNo++;
                     double effectiveQty = line.Qty > 0 ? line.Qty : line.PendQty;
                     var poNo = (line.PoNo ?? string.Empty).Trim();
+                    int storedPId = await ResolveGateEntryDetPIdAsync(conn, trans, isPIdSmallInt, poNo, line, currentSrNo);
                     await conn.ExecuteAsync(sqlInsertDet, new
                     {
                         PoNo = poNo,
-                        PId = line.PId,
+                        PId = isPIdSmallInt ? (object)(short)Math.Clamp(storedPId, 0, short.MaxValue) : storedPId,
                         GeNo = geNo,
-                        SrNo = (short)srNo++,
+                        SrNo = (short)Math.Clamp(currentSrNo, 1, short.MaxValue),
                         ItemCode = (line.ItemCode ?? string.Empty).Trim(),
                         Qty = effectiveQty,
-                        Uom = line.Uom,
+                        Uom = (short)Math.Clamp(line.Uom, 0, short.MaxValue),
                         Ex3 = line.Ex3,
-                        KhCode = line.KhCode,
+                        KhCode = (short)Math.Clamp(line.KhCode, 0, short.MaxValue),
                         MergeNo = (line.MergeNo ?? string.Empty).Trim()
                     }, trans);
 
@@ -887,8 +969,14 @@ namespace MMSERP.Api.Repositories
                     throw new InvalidOperationException($"Transaction date {geDate:dd/MM/yyyy} is locked against financial deletion.");
 
                 // Track PO links to revert IsGE flags
-                var oldPoLinks = (await conn.QueryAsync<(string PoNo, int PId)>(
-                    "SELECT ISNULL(PO_no, '') AS PoNo, ISNULL(P_Id, 0) AS PId FROM GateEntryDet WHERE ge_no = @GeNo AND P_Id > 0",
+                var oldPoLinks = (await conn.QueryAsync<(string PoNo, int PId)>(@"
+                    SELECT ISNULL(ged.PO_no, '') AS PoNo,
+                           ISNULL(pod.P_Id, ISNULL(ged.P_Id, 0)) AS PId
+                    FROM GateEntryDet ged
+                    LEFT JOIN Pur_Ordr_Det pod
+                      ON pod.po_no = ged.PO_no
+                     AND (pod.P_Id = ged.P_Id OR (ged.P_Id > 0 AND pod.SrNo = ged.P_Id AND pod.I_Code = ged.I_Code))
+                    WHERE ged.ge_no = @GeNo AND ISNULL(ged.PO_no, '') <> '' AND (ged.P_Id > 0 OR pod.P_Id IS NOT NULL)",
                     new { GeNo = geNo }, trans)).ToList();
 
                 // Delete details & master
@@ -926,12 +1014,31 @@ namespace MMSERP.Api.Repositories
         private static async Task SyncPoDetailGeFlagAsync(SqlConnection conn, SqlTransaction trans, string poNo, int pId, string latestGeNo)
         {
             const string sqlSync = @"
-                DECLARE @PoQty FLOAT = (SELECT ISNULL(Qty, 0) FROM Pur_Ordr_Det WHERE po_no = @PoNo AND P_Id = @PId);
-                DECLARE @GateQty FLOAT = (SELECT ISNULL(SUM(Qty), 0) FROM GateEntryDet WHERE PO_no = @PoNo AND P_Id = @PId);
+                DECLARE @PoQty FLOAT = 0, @PoSrNo INT = 0, @PoItem NVARCHAR(50) = '';
+                SELECT TOP 1
+                    @PoQty = ISNULL(Qty, 0),
+                    @PoSrNo = ISNULL(SrNo, 0),
+                    @PoItem = ISNULL(I_Code, '')
+                FROM Pur_Ordr_Det
+                WHERE po_no = @PoNo
+                  AND (P_Id = @PId OR (@PId > 0 AND @PId <= 32767 AND SrNo = @PId))
+                ORDER BY CASE WHEN P_Id = @PId THEN 0 ELSE 1 END;
+
+                DECLARE @GateQty FLOAT = (
+                    SELECT ISNULL(SUM(Qty), 0)
+                    FROM GateEntryDet
+                    WHERE PO_no = @PoNo
+                      AND (
+                          P_Id = @PId
+                          OR (@PoSrNo > 0 AND P_Id = @PoSrNo AND I_Code = @PoItem)
+                      )
+                );
+
                 UPDATE Pur_Ordr_Det
                 SET IsGE = CASE WHEN @GateQty >= @PoQty AND @PoQty > 0 THEN 1 ELSE 0 END,
                     GENo = CASE WHEN @GateQty > 0 THEN ISNULL(NULLIF(@LatestGeNo, ''), GENo) ELSE '' END
-                WHERE po_no = @PoNo AND P_Id = @PId;";
+                WHERE po_no = @PoNo
+                  AND (P_Id = @PId OR (@PoSrNo > 0 AND SrNo = @PoSrNo AND I_Code = @PoItem));";
 
             await conn.ExecuteAsync(sqlSync, new { PoNo = poNo, PId = pId, LatestGeNo = latestGeNo }, trans);
         }
