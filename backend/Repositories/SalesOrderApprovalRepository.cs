@@ -15,16 +15,16 @@ namespace MMSERP.Api.Repositories
 {
     public class SalesOrderApprovalRepository : ISalesOrderApprovalRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly ILogger<SalesOrderApprovalRepository> _logger;
 
-        public SalesOrderApprovalRepository(IConfiguration configuration, ILogger<SalesOrderApprovalRepository> logger)
+        public SalesOrderApprovalRepository(ITenantConnectionFactory dbFactory, ILogger<SalesOrderApprovalRepository> logger)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
             _logger = logger;
         }
 
-        private SqlConnection CreateConnection() => new(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task<SoApprovalLookupsDto> GetLookupsAsync()
         {

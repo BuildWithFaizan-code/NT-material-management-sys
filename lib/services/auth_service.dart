@@ -11,12 +11,18 @@ class UserInfo {
   final String username;
   final String email;
   final bool isAdmin;
+  final String? tenantId;
+  final String? tenantName;
+  final String? database;
 
   const UserInfo({
     required this.userId,
     required this.username,
     required this.email,
     required this.isAdmin,
+    this.tenantId,
+    this.tenantName,
+    this.database,
   });
 
   factory UserInfo.fromJson(Map<String, dynamic> json) {
@@ -25,6 +31,9 @@ class UserInfo {
       username: json['username'] as String? ?? '',
       email: json['email'] as String? ?? '',
       isAdmin: json['isAdmin'] as bool? ?? false,
+      tenantId: json['tenantId'] as String?,
+      tenantName: json['tenantName'] as String?,
+      database: json['database'] as String?,
     );
   }
 }
@@ -114,11 +123,17 @@ class AuthService extends ChangeNotifier {
       final username = payload['unique_name'] ?? payload['name'] ?? '';
       final email = payload['email'] ?? '';
       final isAdmin = payload['isAdmin'] == 'true' || payload['isAdmin'] == true;
+      final tenantId = payload['tenantId'] as String?;
+      final tenantName = payload['tenantName'] as String?;
+      final database = payload['locationCode'] as String?;
       return UserInfo(
         userId: userId,
         username: username,
         email: email,
         isAdmin: isAdmin,
+        tenantId: tenantId,
+        tenantName: tenantName,
+        database: database,
       );
     } catch (_) {
       return null;

@@ -14,31 +14,19 @@ namespace MMSERP.Api.Repositories
 {
     public class PurchaseOrderAdvanceRepository : IPurchaseOrderAdvanceRepository
     {
-        private readonly string _connectionString;
-        private readonly string _databaseLocation;
+        private readonly ITenantConnectionFactory _dbFactory;
+        private string _databaseLocation => _dbFactory.LocationCode;
         private readonly ILogger<PurchaseOrderAdvanceRepository> _logger;
 
         public PurchaseOrderAdvanceRepository(
-            IConfiguration configuration,
+            ITenantConnectionFactory dbFactory,
             ILogger<PurchaseOrderAdvanceRepository> logger)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
             _logger = logger;
-
-            try
-            {
-                var builder = new SqlConnectionStringBuilder(_connectionString);
-                _databaseLocation = !string.IsNullOrWhiteSpace(builder.InitialCatalog)
-                    ? builder.InitialCatalog
-                    : "LWHL24_SQL";
-            }
-            catch
-            {
-                _databaseLocation = "LWHL24_SQL";
-            }
         }
 
-        private SqlConnection CreateConnection() => new(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task<IEnumerable<PoAdvancePartyLookupDto>> GetApprovedPoPartiesAsync()
         {

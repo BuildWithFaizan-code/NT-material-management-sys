@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,16 +6,13 @@ namespace MMSERP.Api.Repositories
 {
     public class DepartmentMasterRepository : IDepartmentMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public DepartmentMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public DepartmentMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<IEnumerable<DepartmentMasterDto>> GetAllAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     A.LAB_CODE AS LabCode, 
@@ -36,7 +33,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<PartyAccountDto>> GetAccountsAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     P_CODE AS PCode, 
@@ -48,7 +45,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<PartyAccountLookupDto>> GetAccountsLookupAsync(string search)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             await connection.OpenAsync();
 
             // Query SELECT * FROM PARTYMST directly - SQL Server returns all columns present on the table!
@@ -145,7 +142,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<DepartmentMasterDto?> GetByCodeAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     A.LAB_CODE AS LabCode, 
@@ -166,14 +163,14 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetNextCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "SELECT ISNULL(MAX(LAB_CODE), 0) + 1 FROM LABOURMST;";
             return await connection.ExecuteScalarAsync<int>(sql);
         }
 
         public async Task<bool> CreateAsync(CreateDepartmentDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             if (model.LabCode <= 0)
             {
                 model.LabCode = await GetNextCodeAsync();
@@ -188,7 +185,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(int code, CreateDepartmentDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 UPDATE LABOURMST 
                 SET LAB_NAME = @LabName, 
@@ -211,7 +208,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "DELETE FROM LABOURMST WHERE LAB_CODE = @Code;";
             var rows = await connection.ExecuteAsync(sql, new { Code = code });
             return rows > 0;

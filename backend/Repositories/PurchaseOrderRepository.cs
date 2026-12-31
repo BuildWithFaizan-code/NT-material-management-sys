@@ -13,16 +13,16 @@ namespace MMSERP.Api.Repositories
 {
     public class PurchaseOrderRepository : IPurchaseOrderRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly IConfiguration _configuration;
 
-        public PurchaseOrderRepository(IConfiguration configuration)
+        public PurchaseOrderRepository(ITenantConnectionFactory dbFactory, IConfiguration configuration)
         {
+            _dbFactory = dbFactory;
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
         }
 
-        private IDbConnection CreateConnection() => new SqlConnection(_connectionString);
+        private IDbConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task<PurchaseOrderPagedResult<PurchaseOrderHeaderDto>> GetPurchaseOrdersAsync(PurchaseOrderFilterRequest filter)
         {
@@ -544,7 +544,7 @@ namespace MMSERP.Api.Repositories
                             @PoNo, @PoDate, @PCode, @PoDelCd, @PStrCode, @DeptCode, @PoMode,
                             @TotItm, @TotQty, @TotDisc, @TotAmt, @PfChg, 0, 0, @Freight,
                             @Insurance, @Others, 0, @NetAmt, @DTerms, @PTerms, @DispIns, @SpNote,
-                            @Remark, @IsImp, @Curr, @Words, @SuppRef, @RecDate, @PoCrDays, 'LWHL26_SQL',
+                            @Remark, @IsImp, @Curr, @Words, @SuppRef, @RecDate, @PoCrDays, @PomLoc,
                             GETDATE(), @UsrName, 'New', @PomDelDays, @PomCapMode, 0,
                             0, 0, 0, 0, @CgPer, @CgAmt, @SgPer, @SgAmt, @IgPer,
                             @IgAmt, 0, @PomBrCode, @PomIsFreight
@@ -579,6 +579,7 @@ namespace MMSERP.Api.Repositories
                         request.SuppRef,
                         request.RecDate,
                         request.PoCrDays,
+                        PomLoc = _dbFactory.LocationCode,
                         UsrName = username.Trim(),
                         request.PomDelDays,
                         request.PomCapMode,
@@ -638,6 +639,7 @@ namespace MMSERP.Api.Repositories
                         request.SuppRef,
                         request.RecDate,
                         request.PoCrDays,
+                        PomLoc = _dbFactory.LocationCode,
                         UsrName = username.Trim(),
                         request.PomDelDays,
                         request.PomCapMode,

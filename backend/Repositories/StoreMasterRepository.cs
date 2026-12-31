@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,12 +6,9 @@ namespace MMSERP.Api.Repositories
 {
     public class StoreMasterRepository : IStoreMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public StoreMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public StoreMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         private static void SanitizeModel(StoreMaster model)
         {
@@ -65,7 +62,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<StoreMaster>> GetAllAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             await EnsureTableExistsAsync(connection);
 
             var table = await GetTableNameAsync(connection);
@@ -105,7 +102,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<LocationLookupDto>> GetLocationLookupAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
 
             const string sql = @"
                 IF OBJECT_ID('LOCATIONMST') IS NOT NULL
@@ -135,7 +132,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetNextCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             await EnsureTableExistsAsync(connection);
 
             var table = await GetTableNameAsync(connection);
@@ -151,7 +148,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> CreateAsync(StoreMaster model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             await EnsureTableExistsAsync(connection);
 
             SanitizeModel(model);
@@ -224,7 +221,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(int code, StoreMaster model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             await EnsureTableExistsAsync(connection);
 
             SanitizeModel(model);
@@ -263,7 +260,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             await EnsureTableExistsAsync(connection);
 
             var table = await GetTableNameAsync(connection);

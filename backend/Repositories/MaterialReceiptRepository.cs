@@ -13,16 +13,15 @@ namespace MMSERP.Api.Repositories
 {
     public class MaterialReceiptRepository : IMaterialReceiptRepository
     {
-        private readonly string _connectionString;
-        private readonly string _companyName;
+        private readonly ITenantConnectionFactory _dbFactory;
+        private string _companyName => _dbFactory.CompanyName;
 
-        public MaterialReceiptRepository(IConfiguration configuration)
+        public MaterialReceiptRepository(ITenantConnectionFactory dbFactory)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
-            _companyName = configuration["COMPANY_NAME"] ?? "NEWTECHINFOSOL";
+            _dbFactory = dbFactory;
         }
 
-        private SqlConnection CreateConnection() => new SqlConnection(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         private static (DateTime FyStart, DateTime FyEnd, int FySuffix) GetFinancialYearBounds(DateTime date)
         {

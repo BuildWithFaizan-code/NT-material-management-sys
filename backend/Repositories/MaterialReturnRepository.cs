@@ -14,16 +14,16 @@ namespace MMSERP.Api.Repositories
 {
     public class MaterialReturnRepository : IMaterialReturnRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly ILogger<MaterialReturnRepository> _logger;
 
-        public MaterialReturnRepository(IConfiguration configuration, ILogger<MaterialReturnRepository> logger)
+        public MaterialReturnRepository(ITenantConnectionFactory dbFactory, ILogger<MaterialReturnRepository> logger)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        private SqlConnection CreateConnection() => new(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         private static (DateTime FyStart, DateTime FyEnd, int FySuffix) GetFinancialYearBounds(DateTime date)
         {

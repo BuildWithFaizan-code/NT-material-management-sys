@@ -377,7 +377,7 @@ class _AddEditUserPageState extends State<AddEditUserPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                isEditing ? 'Edit User & Permissions' : 'Create New User',
+                isEditing ? 'Manage User Role & Permissions' : 'User Role & Permissions',
                 style: const TextStyle(
                   color: AppColors.primaryColor,
                   fontSize: 18,
@@ -387,9 +387,7 @@ class _AddEditUserPageState extends State<AddEditUserPage> {
               ),
               const SizedBox(height: 2),
               Text(
-                isEditing
-                    ? 'Update user account credentials and customize role permissions'
-                    : 'Provision new account and configure Master module permission matrix',
+                'Assign roles and customize module permissions (login credentials are managed centrally)',
                 style: const TextStyle(color: AppColors.slateMuted, fontSize: 12),
               ),
             ],
@@ -434,7 +432,7 @@ class _AddEditUserPageState extends State<AddEditUserPage> {
           const SizedBox(width: 24),
           _StepItem(
             stepNumber: 2,
-            label: 'Permission Matrix (17 Modules)',
+            label: 'Permission Matrix',
             isActive: _currentStep == 2,
             isCompleted: false,
             onTap: () {
@@ -485,9 +483,10 @@ class _AddEditUserPageState extends State<AddEditUserPage> {
                 ),
                 const SizedBox(height: 16),
 
-                // Email
+                // Email (read-only when editing — credentials managed centrally)
                 TextFormField(
                   controller: _emailCtrl,
+                  enabled: !isEditing,
                   decoration: InputDecoration(
                     labelText: 'Email Address *',
                     hintText: 'e.g. user@domain.com',

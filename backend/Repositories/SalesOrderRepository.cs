@@ -15,20 +15,21 @@ namespace MMSERP.Api.Repositories
 {
     public class SalesOrderRepository : ISalesOrderRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly IConfiguration _configuration;
         private readonly ILogger<SalesOrderRepository> _logger;
 
         public SalesOrderRepository(
+            ITenantConnectionFactory dbFactory,
             IConfiguration configuration,
             ILogger<SalesOrderRepository> logger)
         {
+            _dbFactory = dbFactory;
             _configuration = configuration;
             _logger = logger;
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
         }
 
-        private IDbConnection CreateConnection() => new SqlConnection(_connectionString);
+        private IDbConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task<SalesOrderPagedResult<SalesOrderHeaderDto>> GetSalesOrdersAsync(SalesOrderFilterRequest filter)
         {

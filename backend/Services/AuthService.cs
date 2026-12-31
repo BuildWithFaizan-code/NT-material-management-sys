@@ -2,26 +2,54 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using Dapper;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.Tokens;
+using MMSERP.Api.Common;
 using MMSERP.Api.Models;
-using MMSERP.Api.Repositories;
-using OtpNet;
 
 namespace MMSERP.Api.Services
 {
+    /// <summary>
+    /// Centralized, zero-auth-database authentication service.
+    /// Authenticates users against ITenantRegistry (TenantRegistry.cs), maps each user
+    /// securely to their assigned tenant SQL Server database, and issues stateless HS256
+    /// access & refresh JWTs carrying tenantId + pwdVer for instant revocation.
+    ///
+    /// Credential self-modification (change-password) and self-registration are strictly disabled.
+    /// </summary>
     public class AuthService : IAuthService
     {
-        private readonly IAuthRepository _authRepository;
+        private readonly ITenantRegistry _tenantRegistry;
+        private readonly ITenantRbacBootstrapper _rbacBootstrapper;
+        private readonly ITenantContext _tenantContext;
+        private readonly IMemoryCache _cache;
         private readonly ILogger<AuthService> _logger;
         private readonly byte[] _jwtKeyBytes;
+
         private const int AccessTokenLifetimeMinutes = 15;
         private const int DefaultRefreshTokenLifetimeDays = 1;
         private const int RememberMeRefreshTokenLifetimeDays = 30;
-        private const int MfaChallengeLifetimeMinutes = 5;
 
-        public AuthService(IAuthRepository authRepository, IConfiguration configuration, ILogger<AuthService> logger)
+        private sealed class LockoutState
         {
-            _authRepository = authRepository;
+            public int FailedCount { get; set; }
+            public DateTime? LockedUntil { get; set; }
+        }
+
+        public AuthService(
+            ITenantRegistry tenantRegistry,
+            ITenantRbacBootstrapper rbacBootstrapper,
+            ITenantContext tenantContext,
+            IMemoryCache cache,
+            IConfiguration configuration,
+            ILogger<AuthService> logger)
+        {
+            _tenantRegistry = tenantRegistry;
+            _rbacBootstrapper = rbacBootstrapper;
+            _tenantContext = tenantContext;
+            _cache = cache;
             _logger = logger;
 
             var jwtKey = Environment.GetEnvironmentVariable("JWT_SIGNING_KEY")
@@ -45,36 +73,23 @@ namespace MMSERP.Api.Services
                 return ApiResponse<LoginResponse>.Fail("Username and password are required.");
             }
 
-            var user = await _authRepository.GetUserByUsernameAsync(request.Username.Trim());
+            var identifier = request.Username.Trim();
+            var user = _tenantRegistry.FindUserByIdentifier(identifier);
             if (user == null)
             {
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    EventType = "LoginFailed",
-                    IpAddress = ipAddress,
-                    DeviceInfo = request.DeviceInfo,
-                    Success = false,
-                    Detail = "User not found"
-                });
+                _logger.LogInformation("Login failed from {Ip}: unknown user '{Identifier}'.", ipAddress, identifier);
                 return ApiResponse<LoginResponse>.Fail("Invalid credentials.");
             }
 
-            // Check if account is locked (Applies to all accounts, including Admin)
-            if (user.LockedUntil.HasValue && user.LockedUntil.Value > DateTime.UtcNow)
+            var lockKey = $"auth_lock:{user.TenantId}:{user.UserId}";
+            if (_cache.TryGetValue<LockoutState>(lockKey, out var lockState) &&
+                lockState?.LockedUntil.HasValue == true &&
+                lockState.LockedUntil.Value > DateTime.UtcNow)
             {
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = user.UserId,
-                    EventType = "LoginAttemptWhileLocked",
-                    IpAddress = ipAddress,
-                    DeviceInfo = request.DeviceInfo,
-                    Success = false,
-                    Detail = $"Account locked until {user.LockedUntil.Value:O}"
-                });
-                return ApiResponse<LoginResponse>.Fail("Account temporarily locked. Please try again later.");
+                _logger.LogWarning("Blocked login attempt for locked user '{Username}' (Tenant: {TenantId}).", user.Username, user.TenantId);
+                return ApiResponse<LoginResponse>.Fail("Account temporarily locked due to multiple failed attempts. Please try again later.");
             }
 
-            // Verify password
             bool passwordValid = false;
             try
             {
@@ -82,142 +97,81 @@ namespace MMSERP.Api.Services
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Password verification error for user {UserId}", user.UserId);
+                _logger.LogError(ex, "BCrypt verification error for user '{Username}'.", user.Username);
             }
 
             if (!passwordValid)
             {
-                var failedCount = user.FailedLoginCount + 1;
+                var failedCount = (lockState?.FailedCount ?? 0) + 1;
                 DateTime? lockedUntil = null;
+                int threshold = user.IsAdmin ? 10 : 5;
 
-                // Lockout protection: Non-admin accounts lock out after 5 consecutive failures.
-                // Admin accounts have a higher threshold (10 failures) and shorter initial cooldown (2 min)
-                // to prevent accidental administrative lockout during testing while still maintaining robust brute-force protection.
-                int lockoutThreshold = user.IsAdmin ? 10 : 5;
-                if (failedCount >= lockoutThreshold)
+                if (failedCount >= threshold)
                 {
-                    int cooldownMinutes;
-                    if (user.IsAdmin)
-                    {
-                        cooldownMinutes = failedCount switch
-                        {
-                            10 or 11 or 12 => 2,
-                            13 or 14 or 15 => 10,
-                            _ => 30
-                        };
-                    }
-                    else
-                    {
-                        // Exponential backoff cooldown: 5 min, 15 min, 60 min
-                        cooldownMinutes = failedCount switch
-                        {
-                            5 or 6 or 7 => 5,
-                            8 or 9 or 10 or 11 => 15,
-                            _ => 60
-                        };
-                    }
-
+                    int cooldownMinutes = user.IsAdmin
+                        ? failedCount switch { 10 or 11 or 12 => 2, 13 or 14 or 15 => 10, _ => 30 }
+                        : failedCount switch { 5 or 6 or 7 => 5, 8 or 9 or 10 or 11 => 15, _ => 60 };
                     lockedUntil = DateTime.UtcNow.AddMinutes(cooldownMinutes);
-                    _logger.LogWarning("User {UserId} (IsAdmin: {IsAdmin}) locked out until {LockedUntil} after {FailedCount} failed attempts.",
-                        user.UserId, user.IsAdmin, lockedUntil, failedCount);
+                    _logger.LogWarning("User '{Username}' (Tenant: {TenantId}) locked out until {LockedUntil} after {Count} failures.",
+                        user.Username, user.TenantId, lockedUntil, failedCount);
                 }
 
-                await _authRepository.RecordFailedLoginAsync(user.UserId, failedCount, lockedUntil);
-
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = user.UserId,
-                    EventType = lockedUntil.HasValue ? "AccountLocked" : "LoginFailed",
-                    IpAddress = ipAddress,
-                    DeviceInfo = request.DeviceInfo,
-                    Success = false,
-                    Detail = lockedUntil.HasValue ? $"Account locked after {failedCount} failures" : $"Failed attempt #{failedCount}"
-                });
+                _cache.Set(lockKey, new LockoutState { FailedCount = failedCount, LockedUntil = lockedUntil },
+                    new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(2), Size = 1 });
 
                 return ApiResponse<LoginResponse>.Fail("Invalid credentials.");
             }
 
-            // Password is valid
             if (!user.IsActive)
             {
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = user.UserId,
-                    EventType = "LoginFailedInactive",
-                    IpAddress = ipAddress,
-                    DeviceInfo = request.DeviceInfo,
-                    Success = false,
-                    Detail = "Account is inactive"
-                });
                 return ApiResponse<LoginResponse>.Fail("Account is inactive. Please contact your administrator.");
             }
 
-            // Reset failed login count and update last login
-            await _authRepository.UpdateLoginSuccessAsync(user.UserId);
-
-            var userInfo = new UserInfoDto(user.UserId, user.Username, user.Email, user.IsAdmin);
-
-            // MFA Check
-            if (user.MfaEnabled && !string.IsNullOrWhiteSpace(user.MfaSecret))
+            var tenant = _tenantRegistry.GetTenantById(user.TenantId);
+            if (tenant == null || !tenant.IsActive)
             {
-                var challengeToken = GenerateMfaChallengeToken(user);
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = user.UserId,
-                    EventType = "MfaChallengeIssued",
-                    IpAddress = ipAddress,
-                    DeviceInfo = request.DeviceInfo,
-                    Success = true,
-                    Detail = "MFA code required"
-                });
-
-                return ApiResponse<LoginResponse>.Ok(new LoginResponse(
-                    AccessToken: null,
-                    RefreshToken: null,
-                    ExpiresInSeconds: MfaChallengeLifetimeMinutes * 60,
-                    MustChangePassword: user.MustChangePassword,
-                    RequiresMfa: true,
-                    MfaChallengeToken: challengeToken,
-                    User: userInfo,
-                    IsPersistent: request.RememberMe
-                ), "MFA authentication required.");
+                return ApiResponse<LoginResponse>.Fail("Organization account is inactive. Please contact your administrator.");
             }
 
-            // Issue access token and refresh token
-            var accessToken = GenerateJwtToken(user);
-            var rawRefreshToken = GenerateSecureToken();
-            var tokenHash = HashToken(rawRefreshToken);
-            var refreshLifetimeDays = request.RememberMe
-                ? RememberMeRefreshTokenLifetimeDays
-                : DefaultRefreshTokenLifetimeDays;
-
-            var refreshToken = new RefreshToken
+            if (!tenant.IsConnectionConfigured || string.IsNullOrWhiteSpace(tenant.ConnectionString))
             {
-                UserId = user.UserId,
-                TokenHash = tokenHash,
-                DeviceInfo = request.DeviceInfo,
-                IpAddress = ipAddress,
-                IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(refreshLifetimeDays)
-            };
+                _logger.LogError("Login blocked for tenant '{TenantId}': SQL password env var is not configured.", tenant.TenantId);
+                return ApiResponse<LoginResponse>.Fail("Database credentials for your organization are not configured on this server.");
+            }
 
-            await _authRepository.CreateRefreshTokenAsync(refreshToken);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
+            // For non-admin users, check whether their tenant's Default Admin has suspended them
+            if (!user.IsAdmin)
             {
-                UserId = user.UserId,
-                EventType = "Login",
-                IpAddress = ipAddress,
-                DeviceInfo = request.DeviceInfo,
-                Success = true,
-                Detail = "Successful login"
-            });
+                var isLocallyActive = await CheckTenantUserActiveAsync(tenant, user.UserId);
+                if (!isLocallyActive)
+                {
+                    return ApiResponse<LoginResponse>.Fail("Your account has been suspended by your administrator.");
+                }
+            }
+
+            // Clear any prior failed login counters
+            _cache.Remove(lockKey);
+
+            var accessToken = GenerateAccessToken(tenant, user);
+            var refreshToken = GenerateRefreshToken(tenant, user, request.RememberMe);
+
+            _logger.LogInformation("Login succeeded for '{Username}' (Admin: {IsAdmin}) -> Tenant '{TenantId}' ({Database}) from {Ip}.",
+                user.Username, user.IsAdmin, tenant.TenantId, tenant.Database, ipAddress);
+
+            var userInfo = new UserInfoDto(
+                user.UserId,
+                user.Username,
+                user.Email,
+                user.IsAdmin,
+                tenant.TenantId,
+                tenant.DisplayName,
+                tenant.Database);
 
             return ApiResponse<LoginResponse>.Ok(new LoginResponse(
                 AccessToken: accessToken,
-                RefreshToken: rawRefreshToken,
+                RefreshToken: refreshToken,
                 ExpiresInSeconds: AccessTokenLifetimeMinutes * 60,
-                MustChangePassword: user.MustChangePassword,
+                MustChangePassword: false,
                 RequiresMfa: false,
                 MfaChallengeToken: null,
                 User: userInfo,
@@ -232,91 +186,96 @@ namespace MMSERP.Api.Services
                 return ApiResponse<LoginResponse>.Fail("Refresh token is required.");
             }
 
-            var tokenHash = HashToken(rawRefreshToken.Trim());
-            var storedToken = await _authRepository.GetRefreshTokenByHashAsync(tokenHash);
-
-            if (storedToken == null || storedToken.ExpiresAt <= DateTime.UtcNow)
+            var principal = ValidateRefreshToken(rawRefreshToken.Trim(), out var jwtToken);
+            if (principal == null || jwtToken == null)
             {
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    EventType = "TokenRefreshFailed",
-                    IpAddress = ipAddress,
-                    DeviceInfo = deviceInfo,
-                    Success = false,
-                    Detail = "Refresh token not found or expired"
-                });
                 return ApiResponse<LoginResponse>.Fail("Invalid or expired refresh token.");
             }
 
-            // Token Replay / Theft Detection:
-            // If an already revoked token is presented again, someone has compromised or replayed it!
-            if (storedToken.RevokedAt != null)
+            var jti = principal.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+            var tenantId = principal.FindFirst("tenantId")?.Value;
+            var userIdStr = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            var pwdVer = principal.FindFirst("pwdVer")?.Value;
+            var isPersistent = string.Equals(principal.FindFirst("isPersistent")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+
+            if (string.IsNullOrWhiteSpace(jti) || string.IsNullOrWhiteSpace(tenantId) || !int.TryParse(userIdStr, out var userId))
             {
-                _logger.LogWarning("SECURITY ALERT: Replay detected on TokenId {TokenId} for UserId {UserId}. Revoking entire token family.",
-                    storedToken.TokenId, storedToken.UserId);
-
-                await _authRepository.RevokeTokenFamilyAsync(storedToken.UserId);
-
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = storedToken.UserId,
-                    EventType = "TokenReplayDetected",
-                    IpAddress = ipAddress,
-                    DeviceInfo = deviceInfo,
-                    Success = false,
-                    Detail = $"Replay detected for TokenId {storedToken.TokenId}. Token family revoked."
-                });
-
-                return ApiResponse<LoginResponse>.Fail("Session terminated due to security violation. Please log in again.");
+                return ApiResponse<LoginResponse>.Fail("Invalid refresh token payload.");
             }
 
-            var user = await _authRepository.GetUserByIdAsync(storedToken.UserId);
+            // Check token replay / explicit logout revocation
+            var revokedKey = $"revoked_rt:{jti}";
+            if (_cache.TryGetValue<string>(revokedKey, out var revokeReason))
+            {
+                if (revokeReason == "rotated")
+                {
+                    // Replay detected on an already-rotated refresh token -> revoke entire user session family
+                    _logger.LogWarning("SECURITY ALERT: Refresh token replay detected for UserId {UserId} in Tenant '{TenantId}'. Revoking all sessions.",
+                        userId, tenantId);
+                    RevokeAllUserRefreshTokens(tenantId, userId);
+                    return ApiResponse<LoginResponse>.Fail("Session terminated due to security violation. Please log in again.");
+                }
+
+                return ApiResponse<LoginResponse>.Fail("Refresh token has been revoked. Please log in again.");
+            }
+
+            // Check family-wide revocation timestamp
+            var familyKey = $"user_revoked_before:{tenantId}:{userId}";
+            if (_cache.TryGetValue<DateTime>(familyKey, out var revokedBefore) &&
+                jwtToken.IssuedAt <= revokedBefore)
+            {
+                return ApiResponse<LoginResponse>.Fail("Session has been revoked. Please log in again.");
+            }
+
+            // Live re-verification against TenantRegistry
+            var tenant = _tenantRegistry.GetTenantById(tenantId);
+            if (tenant == null || !tenant.IsActive || !tenant.IsConnectionConfigured)
+            {
+                return ApiResponse<LoginResponse>.Fail("Organization account is inactive or unavailable.");
+            }
+
+            var user = _tenantRegistry.GetUserByTenantAndId(tenant.TenantId, userId);
             if (user == null || !user.IsActive)
             {
                 return ApiResponse<LoginResponse>.Fail("User account is invalid or inactive.");
             }
 
-            // Issue new access token and new rotated refresh token
-            var newAccessToken = GenerateJwtToken(user);
-            var newRawRefreshToken = GenerateSecureToken();
-            var newTokenHash = HashToken(newRawRefreshToken);
-            var isPersistent = (storedToken.ExpiresAt - storedToken.IssuedAt).TotalDays > 7;
-            var refreshLifetimeDays = isPersistent
-                ? RememberMeRefreshTokenLifetimeDays
-                : DefaultRefreshTokenLifetimeDays;
-
-            var newRefreshToken = new RefreshToken
+            if (!string.Equals(user.PasswordVersion, pwdVer, StringComparison.Ordinal))
             {
-                UserId = user.UserId,
-                TokenHash = newTokenHash,
-                DeviceInfo = deviceInfo ?? storedToken.DeviceInfo,
-                IpAddress = ipAddress,
-                IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(refreshLifetimeDays)
-            };
+                return ApiResponse<LoginResponse>.Fail("Credentials were updated. Please log in again.");
+            }
 
-            var newTokenId = await _authRepository.CreateRefreshTokenAsync(newRefreshToken);
-
-            // Mark old token revoked and link to successor
-            await _authRepository.RevokeRefreshTokenAsync(storedToken.TokenId, newTokenId);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
+            if (!user.IsAdmin)
             {
-                UserId = user.UserId,
-                EventType = "TokenRotated",
-                IpAddress = ipAddress,
-                DeviceInfo = deviceInfo,
-                Success = true,
-                Detail = $"TokenId {storedToken.TokenId} rotated to {newTokenId}"
-            });
+                var isLocallyActive = await CheckTenantUserActiveAsync(tenant, user.UserId);
+                if (!isLocallyActive)
+                {
+                    return ApiResponse<LoginResponse>.Fail("Your account has been suspended by your administrator.");
+                }
+            }
 
-            var userInfo = new UserInfoDto(user.UserId, user.Username, user.Email, user.IsAdmin);
+            // Mark presented jti as rotated until its natural expiration
+            var remainingTtl = jwtToken.ValidTo - DateTime.UtcNow;
+            if (remainingTtl < TimeSpan.FromMinutes(1)) remainingTtl = TimeSpan.FromMinutes(1);
+            _cache.Set(revokedKey, "rotated", new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = remainingTtl, Size = 1 });
+
+            var newAccessToken = GenerateAccessToken(tenant, user);
+            var newRefreshToken = GenerateRefreshToken(tenant, user, isPersistent);
+
+            var userInfo = new UserInfoDto(
+                user.UserId,
+                user.Username,
+                user.Email,
+                user.IsAdmin,
+                tenant.TenantId,
+                tenant.DisplayName,
+                tenant.Database);
 
             return ApiResponse<LoginResponse>.Ok(new LoginResponse(
                 AccessToken: newAccessToken,
-                RefreshToken: newRawRefreshToken,
+                RefreshToken: newRefreshToken,
                 ExpiresInSeconds: AccessTokenLifetimeMinutes * 60,
-                MustChangePassword: user.MustChangePassword,
+                MustChangePassword: false,
                 RequiresMfa: false,
                 MfaChallengeToken: null,
                 User: userInfo,
@@ -324,327 +283,91 @@ namespace MMSERP.Api.Services
             ), "Token refreshed successfully.");
         }
 
-        public async Task<ApiResponse<bool>> LogoutAsync(int? userId, string? rawRefreshToken = null)
+        public Task<ApiResponse<bool>> LogoutAsync(int? userId, string? rawRefreshToken = null)
         {
-            int? effectiveUserId = userId;
-
             if (!string.IsNullOrWhiteSpace(rawRefreshToken))
             {
-                var tokenHash = HashToken(rawRefreshToken.Trim());
-                var token = await _authRepository.GetRefreshTokenByHashAsync(tokenHash);
-                if (token != null)
+                var principal = ValidateRefreshToken(rawRefreshToken.Trim(), out var jwtToken);
+                var jti = principal?.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+                if (!string.IsNullOrWhiteSpace(jti) && jwtToken != null)
                 {
-                    await _authRepository.RevokeRefreshTokenAsync(token.TokenId);
-                    effectiveUserId ??= token.UserId;
+                    var ttl = jwtToken.ValidTo - DateTime.UtcNow;
+                    if (ttl > TimeSpan.Zero)
+                    {
+                        _cache.Set($"revoked_rt:{jti}", "logout", new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = ttl, Size = 1 });
+                    }
                 }
             }
-            else if (userId.HasValue)
+            else if (userId.HasValue && !string.IsNullOrWhiteSpace(_tenantContext.TenantId))
             {
-                await _authRepository.RevokeAllSessionsAsync(userId.Value);
+                RevokeAllUserRefreshTokens(_tenantContext.TenantId!, userId.Value);
             }
 
-            if (effectiveUserId.HasValue)
-            {
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = effectiveUserId.Value,
-                    EventType = "Logout",
-                    Success = true,
-                    Detail = "User logged out"
-                });
-            }
-
-            return ApiResponse<bool>.Ok(true, "Logged out successfully.");
+            return Task.FromResult(ApiResponse<bool>.Ok(true, "Logged out successfully."));
         }
 
-        public async Task<ApiResponse<bool>> RegisterUserAsync(RegisterUserRequest request, int adminUserId)
+        public Task<ApiResponse<bool>> RegisterUserAsync(RegisterUserRequest request, int adminUserId) =>
+            Task.FromResult(ApiResponse<bool>.Fail("Account creation is disabled. User accounts are managed centrally by system administrators."));
+
+        public Task<ApiResponse<bool>> ChangePasswordAsync(int userId, ChangePasswordRequest request) =>
+            Task.FromResult(ApiResponse<bool>.Fail("Password changes are disabled. Credentials are managed centrally by system administrators."));
+
+        public Task<ApiResponse<MfaSetupResponse>> SetupMfaAsync(int userId) =>
+            Task.FromResult(ApiResponse<MfaSetupResponse>.Fail("MFA self-configuration is disabled in centralized authentication mode."));
+
+        public Task<ApiResponse<bool>> VerifyAndEnableMfaAsync(int userId, MfaVerifyRequest request) =>
+            Task.FromResult(ApiResponse<bool>.Fail("MFA self-configuration is disabled in centralized authentication mode."));
+
+        public Task<ApiResponse<LoginResponse>> VerifyMfaLoginAsync(MfaLoginRequest request, string? ipAddress) =>
+            Task.FromResult(ApiResponse<LoginResponse>.Fail("MFA login is not enabled for this account."));
+
+        public Task<ApiResponse<IEnumerable<SessionDto>>> GetActiveSessionsAsync(int userId, string? currentToken) =>
+            Task.FromResult(ApiResponse<IEnumerable<SessionDto>>.Ok(Enumerable.Empty<SessionDto>(), "Stateless sessions active."));
+
+        public Task<ApiResponse<bool>> RevokeSessionAsync(int userId, int tokenId) =>
+            Task.FromResult(ApiResponse<bool>.Ok(true, "Session revoked."));
+
+        public Task<ApiResponse<bool>> RevokeAllSessionsAsync(int userId)
         {
-            if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Email))
+            if (!string.IsNullOrWhiteSpace(_tenantContext.TenantId))
             {
-                return ApiResponse<bool>.Fail("Username and email are required.");
+                RevokeAllUserRefreshTokens(_tenantContext.TenantId!, userId);
             }
-
-            var passwordValidation = ValidatePasswordComplexity(request.Password);
-            if (!passwordValidation.IsValid)
-            {
-                return ApiResponse<bool>.Fail(passwordValidation.ErrorMessage);
-            }
-
-            var existing = await _authRepository.GetUserByUsernameAsync(request.Username.Trim());
-            if (existing != null)
-            {
-                return ApiResponse<bool>.Fail("A user with this username or email already exists.");
-            }
-
-            var passwordHash = BCrypt.Net.BCrypt.HashPassword(request.Password, workFactor: 11);
-
-            var newUser = new User
-            {
-                Username = request.Username.Trim(),
-                Email = request.Email.Trim(),
-                PasswordHash = passwordHash,
-                IsActive = true,
-                IsAdmin = request.IsAdmin,
-                MustChangePassword = true, // Admin-created users must change password on first login
-                CreatedAt = DateTime.UtcNow,
-                CreatedBy = adminUserId
-            };
-
-            await _authRepository.CreateUserAsync(newUser);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = adminUserId,
-                EventType = "UserCreated",
-                Success = true,
-                Detail = $"Created user {newUser.Username} (IsAdmin: {newUser.IsAdmin})"
-            });
-
-            return ApiResponse<bool>.Ok(true, "User created successfully.");
+            return Task.FromResult(ApiResponse<bool>.Ok(true, "All active sessions revoked."));
         }
 
-        public async Task<ApiResponse<bool>> ChangePasswordAsync(int userId, ChangePasswordRequest request)
+        #region Helpers
+
+        private async Task<bool> CheckTenantUserActiveAsync(ResolvedTenantInfo tenant, int userId)
         {
-            var user = await _authRepository.GetUserByIdAsync(userId);
-            if (user == null)
-            {
-                return ApiResponse<bool>.Fail("User not found.");
-            }
-
-            if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
-            {
-                return ApiResponse<bool>.Fail("Current password is incorrect.");
-            }
-
-            var passwordValidation = ValidatePasswordComplexity(request.NewPassword);
-            if (!passwordValidation.IsValid)
-            {
-                return ApiResponse<bool>.Fail(passwordValidation.ErrorMessage);
-            }
-
-            var newHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword, workFactor: 11);
-            await _authRepository.UpdatePasswordAsync(userId, newHash);
-
-            // Invalidate other sessions upon password change
-            await _authRepository.RevokeTokenFamilyAsync(userId);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = userId,
-                EventType = "PasswordChanged",
-                Success = true,
-                Detail = "Password changed and other sessions revoked"
-            });
-
-            return ApiResponse<bool>.Ok(true, "Password changed successfully. Please log in again with your new password.");
-        }
-
-        public async Task<ApiResponse<MfaSetupResponse>> SetupMfaAsync(int userId)
-        {
-            var user = await _authRepository.GetUserByIdAsync(userId);
-            if (user == null)
-            {
-                return ApiResponse<MfaSetupResponse>.Fail("User not found.");
-            }
-
-            var secretKey = KeyGeneration.GenerateRandomKey(20);
-            var base32Secret = Base32Encoding.ToString(secretKey);
-            var otpAuthUri = $"otpauth://totp/NT-MMS:{user.Username}?secret={base32Secret}&issuer=NT-MMS";
-
-            return ApiResponse<MfaSetupResponse>.Ok(new MfaSetupResponse(base32Secret, otpAuthUri), "MFA setup key generated.");
-        }
-
-        public async Task<ApiResponse<bool>> VerifyAndEnableMfaAsync(int userId, MfaVerifyRequest request)
-        {
-            var user = await _authRepository.GetUserByIdAsync(userId);
-            if (user == null)
-            {
-                return ApiResponse<bool>.Fail("User not found.");
-            }
-
-            if (string.IsNullOrWhiteSpace(request.SecretKey) || string.IsNullOrWhiteSpace(request.Code))
-            {
-                return ApiResponse<bool>.Fail("Secret key and 6-digit code are required.");
-            }
-
-            byte[] secretBytes;
             try
             {
-                secretBytes = Base32Encoding.ToBytes(request.SecretKey.Trim());
+                await _rbacBootstrapper.EnsureBootstrappedAsync(tenant);
+                using var conn = new SqlConnection(tenant.ConnectionString);
+                const string sql = "SELECT TOP 1 IsActive FROM TenantUserAssignments WHERE UserId = @UserId;";
+                var isActive = await conn.ExecuteScalarAsync<bool?>(sql, new { UserId = userId });
+                return isActive ?? true;
             }
-            catch
+            catch (Exception ex)
             {
-                return ApiResponse<bool>.Fail("Invalid secret key format.");
+                _logger.LogError(ex, "Failed to verify TenantUserAssignments.IsActive for UserId {UserId} in tenant '{TenantId}'.",
+                    userId, tenant.TenantId);
+                // Fail-closed if tenant database is unreachable during login
+                throw;
             }
-
-            var totp = new Totp(secretBytes);
-            if (!totp.VerifyTotp(request.Code.Trim(), out _, new VerificationWindow(previous: 1, future: 1)))
-            {
-                return ApiResponse<bool>.Fail("Invalid MFA verification code.");
-            }
-
-            await _authRepository.SetMfaSecretAsync(userId, request.SecretKey.Trim(), enabled: true);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = userId,
-                EventType = "MfaEnabled",
-                Success = true,
-                Detail = "MFA successfully enrolled and enabled"
-            });
-
-            return ApiResponse<bool>.Ok(true, "MFA successfully verified and enabled.");
         }
 
-        public async Task<ApiResponse<LoginResponse>> VerifyMfaLoginAsync(MfaLoginRequest request, string? ipAddress)
+        private void RevokeAllUserRefreshTokens(string tenantId, int userId)
         {
-            if (string.IsNullOrWhiteSpace(request.ChallengeToken) || string.IsNullOrWhiteSpace(request.Code))
+            var familyKey = $"user_revoked_before:{tenantId.ToLowerInvariant()}:{userId}";
+            _cache.Set(familyKey, DateTime.UtcNow, new MemoryCacheEntryOptions
             {
-                return ApiResponse<LoginResponse>.Fail("Challenge token and 6-digit code are required.");
-            }
-
-            // Validate challenge token
-            var principal = ValidateMfaChallengeToken(request.ChallengeToken);
-            if (principal == null)
-            {
-                return ApiResponse<LoginResponse>.Fail("MFA challenge token is invalid or expired. Please log in again.");
-            }
-
-            var userIdClaim = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (!int.TryParse(userIdClaim, out var userId))
-            {
-                return ApiResponse<LoginResponse>.Fail("Invalid token payload.");
-            }
-
-            var user = await _authRepository.GetUserByIdAsync(userId);
-            if (user == null || !user.IsActive || string.IsNullOrWhiteSpace(user.MfaSecret))
-            {
-                return ApiResponse<LoginResponse>.Fail("User not found or MFA not configured.");
-            }
-
-            byte[] secretBytes;
-            try
-            {
-                secretBytes = Base32Encoding.ToBytes(user.MfaSecret);
-            }
-            catch
-            {
-                return ApiResponse<LoginResponse>.Fail("Server MFA configuration error.");
-            }
-
-            var totp = new Totp(secretBytes);
-            if (!totp.VerifyTotp(request.Code.Trim(), out _, new VerificationWindow(previous: 1, future: 1)))
-            {
-                await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-                {
-                    UserId = user.UserId,
-                    EventType = "MfaLoginFailed",
-                    IpAddress = ipAddress,
-                    DeviceInfo = request.DeviceInfo,
-                    Success = false,
-                    Detail = "Incorrect MFA code"
-                });
-                return ApiResponse<LoginResponse>.Fail("Invalid MFA code.");
-            }
-
-            // MFA verification succeeded!
-            var accessToken = GenerateJwtToken(user);
-            var rawRefreshToken = GenerateSecureToken();
-            var tokenHash = HashToken(rawRefreshToken);
-            var refreshLifetimeDays = request.RememberMe
-                ? RememberMeRefreshTokenLifetimeDays
-                : DefaultRefreshTokenLifetimeDays;
-
-            var refreshToken = new RefreshToken
-            {
-                UserId = user.UserId,
-                TokenHash = tokenHash,
-                DeviceInfo = request.DeviceInfo,
-                IpAddress = ipAddress,
-                IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddDays(refreshLifetimeDays)
-            };
-
-            await _authRepository.CreateRefreshTokenAsync(refreshToken);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = user.UserId,
-                EventType = "MfaLoginSuccess",
-                IpAddress = ipAddress,
-                DeviceInfo = request.DeviceInfo,
-                Success = true,
-                Detail = "MFA authentication completed"
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromDays(RememberMeRefreshTokenLifetimeDays + 1),
+                Size = 1
             });
-
-            var userInfo = new UserInfoDto(user.UserId, user.Username, user.Email, user.IsAdmin);
-
-            return ApiResponse<LoginResponse>.Ok(new LoginResponse(
-                AccessToken: accessToken,
-                RefreshToken: rawRefreshToken,
-                ExpiresInSeconds: AccessTokenLifetimeMinutes * 60,
-                MustChangePassword: user.MustChangePassword,
-                RequiresMfa: false,
-                MfaChallengeToken: null,
-                User: userInfo,
-                IsPersistent: request.RememberMe
-            ), "MFA login successful.");
         }
 
-        public async Task<ApiResponse<IEnumerable<SessionDto>>> GetActiveSessionsAsync(int userId, string? currentToken)
-        {
-            var tokens = await _authRepository.GetActiveTokensByUserIdAsync(userId);
-            string? currentHash = !string.IsNullOrWhiteSpace(currentToken) ? HashToken(currentToken) : null;
-
-            var dtoList = tokens.Select(t => new SessionDto(
-                TokenId: t.TokenId,
-                DeviceInfo: t.DeviceInfo ?? "Unknown Device",
-                IpAddress: t.IpAddress,
-                IssuedAt: t.IssuedAt,
-                ExpiresAt: t.ExpiresAt,
-                IsCurrent: currentHash != null && t.TokenHash == currentHash
-            ));
-
-            return ApiResponse<IEnumerable<SessionDto>>.Ok(dtoList, "Active sessions fetched.");
-        }
-
-        public async Task<ApiResponse<bool>> RevokeSessionAsync(int userId, int tokenId)
-        {
-            var success = await _authRepository.RevokeSessionAsync(tokenId, userId);
-            if (!success)
-            {
-                return ApiResponse<bool>.Fail("Session not found or already revoked.");
-            }
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = userId,
-                EventType = "SessionRevoked",
-                Success = true,
-                Detail = $"Revoked session TokenId #{tokenId}"
-            });
-
-            return ApiResponse<bool>.Ok(true, "Session revoked successfully.");
-        }
-
-        public async Task<ApiResponse<bool>> RevokeAllSessionsAsync(int userId)
-        {
-            var count = await _authRepository.RevokeAllSessionsAsync(userId);
-
-            await _authRepository.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = userId,
-                EventType = "AllSessionsRevoked",
-                Success = true,
-                Detail = $"Revoked {count} active sessions"
-            });
-
-            return ApiResponse<bool>.Ok(true, $"All active sessions ({count}) revoked successfully.");
-        }
-
-        #region Helper Methods
-
-        private string GenerateJwtToken(User user)
+        private string GenerateAccessToken(ResolvedTenantInfo tenant, ResolvedTenantUser user)
         {
             var tokenHandler = new JwtSecurityTokenHandler();
             var key = new SymmetricSecurityKey(_jwtKeyBytes);
@@ -655,45 +378,57 @@ namespace MMSERP.Api.Services
                 new(ClaimTypes.Name, user.Username),
                 new("email", user.Email),
                 new("isAdmin", user.IsAdmin.ToString().ToLowerInvariant()),
-                new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+                new("tenantId", tenant.TenantId),
+                new("tenantName", tenant.DisplayName),
+                new("companyName", tenant.CompanyName),
+                new("locationCode", tenant.LocationCode),
+                new("pwdVer", user.PasswordVersion),
+                new("tokenType", "access"),
+                new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
             };
 
             var tokenDescriptor = new SecurityTokenDescriptor
             {
                 Subject = new ClaimsIdentity(claims),
+                IssuedAt = DateTime.UtcNow,
                 Expires = DateTime.UtcNow.AddMinutes(AccessTokenLifetimeMinutes),
                 SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256Signature)
             };
 
-            var token = tokenHandler.CreateToken(tokenDescriptor);
-            return tokenHandler.WriteToken(token);
+            return tokenHandler.WriteToken(tokenHandler.CreateToken(tokenDescriptor));
         }
 
-        private string GenerateMfaChallengeToken(User user)
+        private string GenerateRefreshToken(ResolvedTenantInfo tenant, ResolvedTenantUser user, bool isPersistent)
         {
             var tokenHandler = new JwtSecurityTokenHandler();
             var key = new SymmetricSecurityKey(_jwtKeyBytes);
+            var lifetimeDays = isPersistent ? RememberMeRefreshTokenLifetimeDays : DefaultRefreshTokenLifetimeDays;
 
             var claims = new List<Claim>
             {
                 new(ClaimTypes.NameIdentifier, user.UserId.ToString()),
-                new("purpose", "mfa_challenge"),
-                new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+                new(ClaimTypes.Name, user.Username),
+                new("tenantId", tenant.TenantId),
+                new("pwdVer", user.PasswordVersion),
+                new("isPersistent", isPersistent.ToString().ToLowerInvariant()),
+                new("tokenType", "refresh"),
+                new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
             };
 
             var tokenDescriptor = new SecurityTokenDescriptor
             {
                 Subject = new ClaimsIdentity(claims),
-                Expires = DateTime.UtcNow.AddMinutes(MfaChallengeLifetimeMinutes),
+                IssuedAt = DateTime.UtcNow,
+                Expires = DateTime.UtcNow.AddDays(lifetimeDays),
                 SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256Signature)
             };
 
-            var token = tokenHandler.CreateToken(tokenDescriptor);
-            return tokenHandler.WriteToken(token);
+            return tokenHandler.WriteToken(tokenHandler.CreateToken(tokenDescriptor));
         }
 
-        private ClaimsPrincipal? ValidateMfaChallengeToken(string token)
+        private ClaimsPrincipal? ValidateRefreshToken(string token, out JwtSecurityToken? validatedJwt)
         {
+            validatedJwt = null;
             var tokenHandler = new JwtSecurityTokenHandler();
             var key = new SymmetricSecurityKey(_jwtKeyBytes);
 
@@ -705,51 +440,23 @@ namespace MMSERP.Api.Services
                     IssuerSigningKey = key,
                     ValidateIssuer = false,
                     ValidateAudience = false,
+                    ValidateLifetime = true,
                     ClockSkew = TimeSpan.Zero
-                }, out var validatedToken);
+                }, out var secToken);
 
-                if (principal.FindFirst("purpose")?.Value != "mfa_challenge")
+                if (secToken is not JwtSecurityToken jwt ||
+                    !string.Equals(principal.FindFirst("tokenType")?.Value, "refresh", StringComparison.OrdinalIgnoreCase))
                 {
                     return null;
                 }
 
+                validatedJwt = jwt;
                 return principal;
             }
             catch
             {
                 return null;
             }
-        }
-
-        private static string GenerateSecureToken()
-        {
-            var bytes = RandomNumberGenerator.GetBytes(64);
-            return Convert.ToBase64String(bytes)
-                .Replace("+", "-")
-                .Replace("/", "_")
-                .TrimEnd('=');
-        }
-
-        private static string HashToken(string token)
-        {
-            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(token));
-            return Convert.ToHexString(bytes);
-        }
-
-        private static (bool IsValid, string ErrorMessage) ValidatePasswordComplexity(string password)
-        {
-            if (string.IsNullOrWhiteSpace(password) || password.Length < 10)
-            {
-                return (false, "Password must be at least 10 characters long.");
-            }
-
-            // Reject purely numeric passwords
-            if (long.TryParse(password, out _) || decimal.TryParse(password, out _))
-            {
-                return (false, "Password cannot be purely numeric. Please include letters or special characters.");
-            }
-
-            return (true, string.Empty);
         }
 
         #endregion

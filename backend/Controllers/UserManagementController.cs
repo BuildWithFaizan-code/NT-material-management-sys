@@ -7,26 +7,28 @@ using MMSERP.Api.Services;
 
 namespace MMSERP.Api.Controllers
 {
+    /// <summary>
+    /// Tenant-scoped User Management controller accessible ONLY to the tenant's Default Admin.
+    /// Allows listing the tenant's assigned users, updating Role assignments, and activating/suspending
+    /// standard users. Creating users, deleting users, or changing credentials is strictly forbidden (403).
+    /// </summary>
     [ApiController]
     [Route("api/[controller]")]
     [Authorize(Policy = "AdminOnly")]
     public class UserManagementController : ControllerBase
     {
         private readonly IUserManagementRepository _userMgmtRepo;
-        private readonly IAuthRepository _authRepo;
         private readonly IRolePermissionRepository _roleRepo;
         private readonly IPermissionCacheService _cacheService;
         private readonly ILogger<UserManagementController> _logger;
 
         public UserManagementController(
             IUserManagementRepository userMgmtRepo,
-            IAuthRepository authRepo,
             IRolePermissionRepository roleRepo,
             IPermissionCacheService cacheService,
             ILogger<UserManagementController> logger)
         {
             _userMgmtRepo = userMgmtRepo;
-            _authRepo = authRepo;
             _roleRepo = roleRepo;
             _cacheService = cacheService;
             _logger = logger;
@@ -40,7 +42,7 @@ namespace MMSERP.Api.Controllers
 
         /// <summary>
         /// GET /api/usermanagement/users
-        /// Returns all system users with role names and status.
+        /// Returns ONLY the current tenant's users (1 Default Admin + standard users) with role names & status.
         /// </summary>
         [HttpGet("users")]
         public async Task<IActionResult> GetAllUsers()
@@ -51,7 +53,7 @@ namespace MMSERP.Api.Controllers
 
         /// <summary>
         /// GET /api/usermanagement/users/{id}
-        /// Returns a single user by ID.
+        /// Returns a single user belonging to the current tenant.
         /// </summary>
         [HttpGet("users/{id:int}")]
         public async Task<IActionResult> GetUserById(int id)
@@ -66,91 +68,19 @@ namespace MMSERP.Api.Controllers
 
         /// <summary>
         /// POST /api/usermanagement/users
-        /// Provisions a new user account with assigned role and temporary credentials.
+        /// Disabled: new accounts are provisioned centrally by system administrators.
         /// </summary>
         [HttpPost("users")]
-        public async Task<IActionResult> CreateUser([FromBody] CreateUserManagementRequest request)
+        public IActionResult CreateUser([FromBody] CreateUserManagementRequest? request)
         {
-            if (request == null)
-            {
-                return BadRequest(ApiResponse<string>.Fail("Invalid user creation payload."));
-            }
-
-            if (string.IsNullOrWhiteSpace(request.Username))
-            {
-                return BadRequest(ApiResponse<string>.Fail("Username is required."));
-            }
-
-            if (string.IsNullOrWhiteSpace(request.Email))
-            {
-                return BadRequest(ApiResponse<string>.Fail("Email address is required."));
-            }
-
-            var trimmedUsername = request.Username.Trim().ToLowerInvariant();
-            var trimmedEmail = request.Email.Trim().ToLowerInvariant();
-
-            // Validate role existence if provided
-            if (request.RoleId.HasValue && !request.IsAdmin)
-            {
-                var role = await _roleRepo.GetRoleByIdAsync(request.RoleId.Value);
-                if (role == null)
-                {
-                    return BadRequest(ApiResponse<string>.Fail($"Role with ID #{request.RoleId.Value} does not exist."));
-                }
-            }
-
-            // Check username uniqueness
-            var existingUser = await _authRepo.GetUserByUsernameAsync(trimmedUsername);
-            if (existingUser != null)
-            {
-                return BadRequest(ApiResponse<string>.Fail($"Username '{trimmedUsername}' is already taken."));
-            }
-
-            var password = string.IsNullOrWhiteSpace(request.Password)
-                ? $"NtMms@{Guid.NewGuid().ToString("N")[..8]}!"
-                : request.Password;
-
-            if (password.Length < 8)
-            {
-                return BadRequest(ApiResponse<string>.Fail("Password must be at least 8 characters long."));
-            }
-
-            var passwordHash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 11);
-            var adminUserId = GetCurrentUserId();
-
-            var newUser = new User
-            {
-                Username = trimmedUsername,
-                Email = trimmedEmail,
-                PasswordHash = passwordHash,
-                IsActive = true,
-                IsAdmin = request.IsAdmin,
-                RoleId = request.IsAdmin ? null : request.RoleId,
-                MustChangePassword = true,
-                CreatedAt = DateTime.UtcNow,
-                CreatedBy = adminUserId
-            };
-
-            var newUserId = await _authRepo.CreateUserAsync(newUser);
-
-            await _authRepo.WriteAuditLogAsync(new AuthAuditLog
-            {
-                UserId = newUserId,
-                EventType = "UserProvisioned",
-                Success = true,
-                Detail = $"User '{trimmedUsername}' created by admin ID {adminUserId} with RoleId {request.RoleId}.",
-                Timestamp = DateTime.UtcNow
-            });
-
-            _logger.LogInformation("Admin {AdminUserId} provisioned user '{Username}' (UserId: {UserId}).", adminUserId, trimmedUsername, newUserId);
-
-            var createdDto = await _userMgmtRepo.GetUserByIdAsync(newUserId);
-            return Ok(ApiResponse<UserManagementItemDto>.Ok(createdDto!, "User created successfully."));
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<string>.Fail("Creating new user accounts is disabled. Contact your system administrator."));
         }
 
         /// <summary>
         /// PUT /api/usermanagement/users/{id}
-        /// Updates user properties (email, role, active status).
+        /// Updates ONLY Role assignment and active status for a standard user within the current tenant.
+        /// Username, Email, Password, and Admin status are strictly immutable.
         /// </summary>
         [HttpPut("users/{id:int}")]
         public async Task<IActionResult> UpdateUser(int id, [FromBody] UpdateUserManagementRequest request)
@@ -166,7 +96,12 @@ namespace MMSERP.Api.Controllers
                 return NotFound(ApiResponse<string>.Fail($"User with ID #{id} was not found."));
             }
 
-            if (request.RoleId.HasValue && !existing.IsAdmin)
+            if (existing.IsAdmin)
+            {
+                return BadRequest(ApiResponse<string>.Fail("The default administrator account cannot be modified."));
+            }
+
+            if (request.RoleId.HasValue)
             {
                 var role = await _roleRepo.GetRoleByIdAsync(request.RoleId.Value);
                 if (role == null)
@@ -175,33 +110,27 @@ namespace MMSERP.Api.Controllers
                 }
             }
 
-            var email = !string.IsNullOrWhiteSpace(request.Email) ? request.Email.Trim() : existing.Email;
-            var roleId = existing.IsAdmin ? null : (request.RoleId ?? existing.RoleId);
+            var adminUserId = GetCurrentUserId();
+            var roleId = request.RoleId ?? existing.RoleId;
             var isActive = request.IsActive ?? existing.IsActive;
 
-            var updated = await _userMgmtRepo.UpdateUserAsync(id, email, roleId, isActive);
+            var updated = await _userMgmtRepo.UpdateUserRoleAndStatusAsync(id, roleId, isActive, adminUserId);
             if (!updated)
             {
-                return StatusCode(500, ApiResponse<string>.Fail("Failed to update user record in database."));
+                return StatusCode(500, ApiResponse<string>.Fail("Failed to update user role assignment."));
             }
 
-            // Invalidate user role cache synchronously
             _cacheService.InvalidateUser(id);
-
-            // If user was deactivated, revoke all their active sessions immediately
-            if (!isActive && existing.IsActive)
-            {
-                await _authRepo.RevokeAllSessionsAsync(id);
-                _logger.LogInformation("Revoked all active sessions for deactivated User ID {UserId}.", id);
-            }
+            _logger.LogInformation("Admin {AdminUserId} updated RoleId={RoleId}, IsActive={IsActive} for UserId {UserId}.",
+                adminUserId, roleId, isActive, id);
 
             var updatedDto = await _userMgmtRepo.GetUserByIdAsync(id);
-            return Ok(ApiResponse<UserManagementItemDto>.Ok(updatedDto!, "User updated successfully."));
+            return Ok(ApiResponse<UserManagementItemDto>.Ok(updatedDto!, "User role updated successfully."));
         }
 
         /// <summary>
         /// PATCH /api/usermanagement/users/{id}/status
-        /// Suspends or activates a user. When suspended, immediately revokes all active sessions.
+        /// Suspends or activates a standard user within the current tenant.
         /// </summary>
         [HttpPatch("users/{id:int}/status")]
         public async Task<IActionResult> SetUserStatus(int id, [FromBody] bool isActive)
@@ -218,56 +147,33 @@ namespace MMSERP.Api.Controllers
                 return NotFound(ApiResponse<string>.Fail($"User with ID #{id} was not found."));
             }
 
-            var updated = await _userMgmtRepo.SetUserActiveStatusAsync(id, isActive);
+            if (existing.IsAdmin)
+            {
+                return BadRequest(ApiResponse<string>.Fail("The default administrator account cannot be suspended."));
+            }
+
+            var updated = await _userMgmtRepo.SetUserActiveStatusAsync(id, isActive, currentAdminId);
             if (!updated)
             {
-                return StatusCode(500, ApiResponse<string>.Fail("Failed to update user status in database."));
+                return StatusCode(500, ApiResponse<string>.Fail("Failed to update user status."));
             }
 
             _cacheService.InvalidateUser(id);
-
-            if (!isActive)
-            {
-                await _authRepo.RevokeAllSessionsAsync(id);
-                _logger.LogInformation("Admin {AdminUserId} suspended User {UserId} and revoked all active sessions.", currentAdminId, id);
-            }
-
             var actionLabel = isActive ? "activated" : "suspended";
+            _logger.LogInformation("Admin {AdminUserId} {Action} UserId {UserId}.", currentAdminId, actionLabel, id);
+
             return Ok(ApiResponse<bool>.Ok(isActive, $"User has been {actionLabel} successfully."));
         }
 
         /// <summary>
         /// DELETE /api/usermanagement/users/{id}
-        /// Removes a user account and purges associated sessions.
+        /// Disabled: accounts cannot be deleted from the application.
         /// </summary>
         [HttpDelete("users/{id:int}")]
-        public async Task<IActionResult> DeleteUser(int id)
+        public IActionResult DeleteUser(int id)
         {
-            var currentAdminId = GetCurrentUserId();
-            if (id == currentAdminId)
-            {
-                return BadRequest(ApiResponse<string>.Fail("You cannot remove your own administrative account."));
-            }
-
-            var existing = await _userMgmtRepo.GetUserByIdAsync(id);
-            if (existing == null)
-            {
-                return NotFound(ApiResponse<string>.Fail($"User with ID #{id} was not found."));
-            }
-
-            // Revoke active sessions first
-            await _authRepo.RevokeAllSessionsAsync(id);
-            _cacheService.InvalidateUser(id);
-
-            var deleted = await _userMgmtRepo.DeleteUserAsync(id);
-            if (!deleted)
-            {
-                return StatusCode(500, ApiResponse<string>.Fail("Failed to delete user from database."));
-            }
-
-            _logger.LogInformation("Admin {AdminUserId} deleted User ID {UserId} ('{Username}').", currentAdminId, id, existing.Username);
-
-            return Ok(ApiResponse<int>.Ok(id, $"User '{existing.Username}' deleted successfully."));
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<string>.Fail("Deleting user accounts is disabled. Contact your system administrator."));
         }
     }
 }

@@ -14,21 +14,21 @@ namespace MMSERP.Api.Repositories
 {
     public class GateEntryRepository : IGateEntryRepository
     {
-        private readonly string _connectionString;
-        private readonly string _companyName;
+        private readonly ITenantConnectionFactory _dbFactory;
+        private string _companyName => _dbFactory.CompanyName;
         private static readonly ConcurrentDictionary<string, bool> _isPIdSmallIntCache = new(StringComparer.OrdinalIgnoreCase);
 
-        public GateEntryRepository(IConfiguration configuration)
+        public GateEntryRepository(ITenantConnectionFactory dbFactory)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
-            _companyName = configuration["COMPANY_NAME"] ?? "NEWTECHINFOSOL";
+            _dbFactory = dbFactory;
         }
 
-        private SqlConnection CreateConnection() => new SqlConnection(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         private async Task<bool> IsGateEntryDetPIdSmallIntAsync(SqlConnection conn, SqlTransaction? trans = null)
         {
-            if (_isPIdSmallIntCache.TryGetValue(_connectionString, out var cached))
+            var cacheKey = _dbFactory.TenantId;
+            if (_isPIdSmallIntCache.TryGetValue(cacheKey, out var cached))
                 return cached;
 
             const string sql = @"
@@ -39,7 +39,7 @@ namespace MMSERP.Api.Repositories
             var dataType = (await conn.ExecuteScalarAsync<string>(sql, transaction: trans) ?? string.Empty).Trim();
             var isSmallInt = dataType.Equals("smallint", StringComparison.OrdinalIgnoreCase) ||
                              dataType.Equals("tinyint", StringComparison.OrdinalIgnoreCase);
-            _isPIdSmallIntCache[_connectionString] = isSmallInt;
+            _isPIdSmallIntCache[cacheKey] = isSmallInt;
             return isSmallInt;
         }
 

@@ -1,25 +1,38 @@
-using System.Data;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Common;
 using MMSERP.Api.Models;
+using MMSERP.Api.Services;
 
 namespace MMSERP.Api.Repositories
 {
     public class RolePermissionRepository : IRolePermissionRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
+        private readonly ITenantContext _tenantContext;
+        private readonly ITenantRbacBootstrapper _bootstrapper;
 
-        public RolePermissionRepository(IConfiguration configuration)
+        public RolePermissionRepository(
+            ITenantConnectionFactory dbFactory,
+            ITenantContext tenantContext,
+            ITenantRbacBootstrapper bootstrapper)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
+            _tenantContext = tenantContext;
+            _bootstrapper = bootstrapper;
         }
 
-        private SqlConnection CreateConnection() => new(_connectionString);
+        private async Task<SqlConnection> OpenBootstrappedConnectionAsync()
+        {
+            var tenant = _tenantContext.CurrentTenant
+                ?? throw new UnauthorizedAccessException("Tenant context is required for RBAC access.");
+            await _bootstrapper.EnsureBootstrappedAsync(tenant);
+            return _dbFactory.CreateConnection();
+        }
 
         public async Task<ModuleItem?> GetModuleByControllerNameAsync(string controllerName)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT ModuleId, ModuleName, ModuleGroup, ControllerName
                 FROM Modules
@@ -29,7 +42,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<ModuleItem>> GetAllModulesAsync()
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT ModuleId, ModuleName, ModuleGroup, ControllerName
                 FROM Modules
@@ -39,7 +52,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<ActionItem?> GetActionByHttpVerbAsync(string verb)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT ActionId, ActionName, HttpVerb
                 FROM Actions
@@ -49,7 +62,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<ActionItem>> GetAllActionsAsync()
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT ActionId, ActionName, HttpVerb
                 FROM Actions
@@ -59,7 +72,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<HashSet<(int ModuleId, int ActionId)>> GetRolePermissionsAsync(int roleId)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT ModuleId, ActionId
                 FROM RolePermissions
@@ -71,14 +84,22 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int?> GetUserRoleIdAsync(int userId)
         {
-            using var connection = CreateConnection();
-            const string sql = "SELECT RoleId FROM Users WHERE UserId = @UserId;";
+            using var connection = await OpenBootstrappedConnectionAsync();
+            const string sql = "SELECT RoleId FROM TenantUserAssignments WHERE UserId = @UserId;";
             return await connection.ExecuteScalarAsync<int?>(sql, new { UserId = userId });
+        }
+
+        public async Task<bool> IsUserActiveAsync(int userId)
+        {
+            using var connection = await OpenBootstrappedConnectionAsync();
+            const string sql = "SELECT TOP 1 IsActive FROM TenantUserAssignments WHERE UserId = @UserId;";
+            var active = await connection.ExecuteScalarAsync<bool?>(sql, new { UserId = userId });
+            return active ?? true;
         }
 
         public async Task<IEnumerable<Role>> GetRolesAsync()
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT 
                     r.RoleId, 
@@ -87,7 +108,7 @@ namespace MMSERP.Api.Repositories
                     r.CreatedAt,
                     COUNT(u.UserId) AS UserCount
                 FROM Roles r
-                LEFT JOIN Users u ON u.RoleId = r.RoleId
+                LEFT JOIN TenantUserAssignments u ON u.RoleId = r.RoleId
                 GROUP BY r.RoleId, r.RoleName, r.CreatedBy, r.CreatedAt
                 ORDER BY r.RoleName ASC;";
             return await connection.QueryAsync<Role>(sql);
@@ -95,7 +116,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<Role?> GetRoleByIdAsync(int roleId)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT 
                     r.RoleId, 
@@ -104,7 +125,7 @@ namespace MMSERP.Api.Repositories
                     r.CreatedAt,
                     COUNT(u.UserId) AS UserCount
                 FROM Roles r
-                LEFT JOIN Users u ON u.RoleId = r.RoleId
+                LEFT JOIN TenantUserAssignments u ON u.RoleId = r.RoleId
                 WHERE r.RoleId = @RoleId
                 GROUP BY r.RoleId, r.RoleName, r.CreatedBy, r.CreatedAt;";
             return await connection.QueryFirstOrDefaultAsync<Role>(sql, new { RoleId = roleId });
@@ -112,7 +133,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<Role?> GetRoleByNameAsync(string roleName)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 SELECT 
                     r.RoleId, 
@@ -121,7 +142,7 @@ namespace MMSERP.Api.Repositories
                     r.CreatedAt,
                     COUNT(u.UserId) AS UserCount
                 FROM Roles r
-                LEFT JOIN Users u ON u.RoleId = r.RoleId
+                LEFT JOIN TenantUserAssignments u ON u.RoleId = r.RoleId
                 WHERE LOWER(r.RoleName) = LOWER(@RoleName)
                 GROUP BY r.RoleId, r.RoleName, r.CreatedBy, r.CreatedAt;";
             return await connection.QueryFirstOrDefaultAsync<Role>(sql, new { RoleName = roleName });
@@ -129,7 +150,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> CreateRoleAsync(string roleName, int? createdBy, IEnumerable<RolePermissionPair> permissions)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             await connection.OpenAsync();
             using var transaction = connection.BeginTransaction();
 
@@ -156,11 +177,12 @@ namespace MMSERP.Api.Repositories
                     foreach (var p in permissionList)
                     {
                         await connection.ExecuteAsync(insertPermSql, new { RoleId = roleId, ModuleId = p.ModuleId, ActionId = p.ActionId }, transaction);
-                        await connection.ExecuteAsync(insertAuditSql, new { 
-                            ChangedBy = createdBy ?? 0, 
-                            RoleId = roleId, 
-                            ModuleId = p.ModuleId, 
-                            ActionId = p.ActionId 
+                        await connection.ExecuteAsync(insertAuditSql, new
+                        {
+                            ChangedBy = createdBy ?? 0,
+                            RoleId = roleId,
+                            ModuleId = p.ModuleId,
+                            ActionId = p.ActionId
                         }, transaction);
                     }
                 }
@@ -177,7 +199,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateRolePermissionsAsync(int roleId, string? roleName, IEnumerable<RolePermissionPair> newPermissions, int changedBy)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             await connection.OpenAsync();
             using var transaction = connection.BeginTransaction();
 
@@ -192,7 +214,6 @@ namespace MMSERP.Api.Repositories
                     await connection.ExecuteAsync(updateRoleSql, new { RoleId = roleId, RoleName = roleName.Trim() }, transaction);
                 }
 
-                // 1. Fetch current permissions
                 const string selectExistingSql = @"
                     SELECT ModuleId, ActionId
                     FROM RolePermissions
@@ -203,7 +224,6 @@ namespace MMSERP.Api.Repositories
                     .Select(p => (p.ModuleId, p.ActionId))
                     .ToHashSet();
 
-                // 2. Diff sets
                 var granted = newSet.Except(existingRows).ToList();
                 var revoked = existingRows.Except(newSet).ToList();
 
@@ -219,14 +239,12 @@ namespace MMSERP.Api.Repositories
                     INSERT INTO PermissionAuditLog (ChangedBy, RoleId, ModuleId, ActionId, Change, Timestamp)
                     VALUES (@ChangedBy, @RoleId, @ModuleId, @ActionId, @Change, GETDATE());";
 
-                // Apply grants
                 foreach (var (mId, aId) in granted)
                 {
                     await connection.ExecuteAsync(insertPermSql, new { RoleId = roleId, ModuleId = mId, ActionId = aId }, transaction);
                     await connection.ExecuteAsync(insertAuditSql, new { ChangedBy = changedBy, RoleId = roleId, ModuleId = mId, ActionId = aId, Change = "Granted" }, transaction);
                 }
 
-                // Apply revocations
                 foreach (var (mId, aId) in revoked)
                 {
                     await connection.ExecuteAsync(deletePermSql, new { RoleId = roleId, ModuleId = mId, ActionId = aId }, transaction);
@@ -245,14 +263,14 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetRoleAssignedUserCountAsync(int roleId)
         {
-            using var connection = CreateConnection();
-            const string sql = "SELECT COUNT(*) FROM Users WHERE RoleId = @RoleId;";
+            using var connection = await OpenBootstrappedConnectionAsync();
+            const string sql = "SELECT COUNT(*) FROM TenantUserAssignments WHERE RoleId = @RoleId;";
             return await connection.ExecuteScalarAsync<int>(sql, new { RoleId = roleId });
         }
 
         public async Task<bool> DeleteRoleAsync(int roleId)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = "DELETE FROM Roles WHERE RoleId = @RoleId;";
             var rows = await connection.ExecuteAsync(sql, new { RoleId = roleId });
             return rows > 0;
@@ -260,7 +278,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task WriteAuditLogAsync(int changedBy, int roleId, int moduleId, int actionId, string change)
         {
-            using var connection = CreateConnection();
+            using var connection = await OpenBootstrappedConnectionAsync();
             const string sql = @"
                 INSERT INTO PermissionAuditLog (ChangedBy, RoleId, ModuleId, ActionId, Change, Timestamp)
                 VALUES (@ChangedBy, @RoleId, @ModuleId, @ActionId, @Change, GETDATE());";

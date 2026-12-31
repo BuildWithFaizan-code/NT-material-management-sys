@@ -191,51 +191,26 @@ namespace MMSERP.Api.Controllers
 
         /// <summary>
         /// POST /api/auth/change-password
-        /// Allows authenticated user to update their password.
+        /// Disabled in centralized multi-tenant mode: users cannot modify their own credentials.
         /// </summary>
         [HttpPost("change-password")]
         [Authorize]
-        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
+        public IActionResult ChangePassword([FromBody] ChangePasswordRequest? request)
         {
-            var userId = GetCurrentUserId();
-            if (!userId.HasValue)
-            {
-                return Unauthorized(ApiResponse<string>.Fail("User is not authenticated."));
-            }
-
-            var result = await _authService.ChangePasswordAsync(userId.Value, request);
-            if (!result.Success)
-            {
-                return BadRequest(result);
-            }
-
-            ClearRefreshTokenCookie();
-            return Ok(result);
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<string>.Fail("Password changes are disabled. Credentials are managed centrally by system administrators."));
         }
 
         /// <summary>
         /// POST /api/auth/register
-        /// Admin-only user provisioning endpoint.
+        /// Disabled in centralized multi-tenant mode: accounts cannot be created from the app.
         /// </summary>
         [HttpPost("register")]
         [Authorize]
-        public async Task<IActionResult> Register([FromBody] RegisterUserRequest request)
+        public IActionResult Register([FromBody] RegisterUserRequest? request)
         {
-            var isAdminClaim = User.FindFirst("isAdmin")?.Value;
-            if (!string.Equals(isAdminClaim, "true", StringComparison.OrdinalIgnoreCase))
-            {
-                return StatusCode(403, ApiResponse<string>.Fail("Forbidden: Admin privileges required to provision users."));
-            }
-
-            var adminUserId = GetCurrentUserId() ?? 0;
-            var result = await _authService.RegisterUserAsync(request, adminUserId);
-
-            if (!result.Success)
-            {
-                return BadRequest(result);
-            }
-
-            return Ok(result);
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<string>.Fail("Account creation is disabled. User accounts are managed centrally by system administrators."));
         }
 
         /// <summary>

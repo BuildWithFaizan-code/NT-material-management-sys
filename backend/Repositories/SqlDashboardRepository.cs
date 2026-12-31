@@ -7,16 +7,16 @@ namespace MMSERP.Api.Repositories;
 
 public class SqlDashboardRepository : IDashboardRepository
 {
-    private readonly string _connectionString;
+    private readonly ITenantConnectionFactory _dbFactory;
 
-    public SqlDashboardRepository(IConfiguration configuration)
+    public SqlDashboardRepository(ITenantConnectionFactory dbFactory)
     {
-        _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+        _dbFactory = dbFactory;
     }
 
     public async Task<MetricsDto?> GetMetricsAsync()
     {
-        using var connection = new SqlConnection(_connectionString);
+        using var connection = _dbFactory.CreateConnection();
 
         const string sql = @"
             SELECT
@@ -30,7 +30,7 @@ public class SqlDashboardRepository : IDashboardRepository
 
     public async Task<IEnumerable<VelocityDataPoint>> GetVelocityDataAsync(string metricType)
     {
-        using var connection = new SqlConnection(_connectionString);
+        using var connection = _dbFactory.CreateConnection();
 
         var normalizedMetric = (metricType ?? string.Empty).Trim().ToLowerInvariant();
         string aggregateColumn = normalizedMetric switch
@@ -76,7 +76,7 @@ public class SqlDashboardRepository : IDashboardRepository
 
     public async Task<IEnumerable<AlertItem>> GetAlertsAsync()
     {
-        using var connection = new SqlConnection(_connectionString);
+        using var connection = _dbFactory.CreateConnection();
 
         const string sql = @"
             SELECT
@@ -98,7 +98,7 @@ public class SqlDashboardRepository : IDashboardRepository
 
     public async Task<IEnumerable<TransactionRecord>> GetTransactionsAsync()
     {
-        using var connection = new SqlConnection(_connectionString);
+        using var connection = _dbFactory.CreateConnection();
 
         const string sql = @"
             SELECT TOP 20

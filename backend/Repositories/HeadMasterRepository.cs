@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,16 +6,13 @@ namespace MMSERP.Api.Repositories
 {
     public class HeadMasterRepository : IHeadMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public HeadMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public HeadMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<IEnumerable<HeadMasterDto>> GetAllAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     LOC_CODE AS LocCode, 
@@ -30,7 +27,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<HeadMasterDto?> GetByCodeAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     LOC_CODE AS LocCode, 
@@ -44,14 +41,14 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetNextCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "SELECT ISNULL(MAX(LOC_CODE), 0) + 1 FROM LOCATIONMST;";
             return await connection.ExecuteScalarAsync<int>(sql);
         }
 
         public async Task<bool> CreateAsync(CreateHeadMasterDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             if (model.LocCode <= 0)
             {
                 model.LocCode = await GetNextCodeAsync();
@@ -70,7 +67,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(int code, CreateHeadMasterDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 UPDATE LOCATIONMST 
                 SET LOCATION = @Location, 
@@ -86,7 +83,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "DELETE FROM LOCATIONMST WHERE LOC_CODE = @Code AND MODE = 'COSTING HEAD';";
             var rows = await connection.ExecuteAsync(sql, new { Code = code });
             return rows > 0;

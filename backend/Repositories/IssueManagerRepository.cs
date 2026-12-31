@@ -14,16 +14,16 @@ namespace MMSERP.Api.Repositories
 {
     public class IssueManagerRepository : IIssueManagerRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly ILogger<IssueManagerRepository> _logger;
 
-        public IssueManagerRepository(IConfiguration configuration, ILogger<IssueManagerRepository> logger)
+        public IssueManagerRepository(ITenantConnectionFactory dbFactory, ILogger<IssueManagerRepository> logger)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        private SqlConnection CreateConnection() => new(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         private static (DateTime FyStart, DateTime FyEnd, int FySuffix) GetFinancialYearBounds(DateTime date)
         {

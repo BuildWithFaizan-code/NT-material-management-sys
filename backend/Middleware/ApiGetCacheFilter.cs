@@ -2,27 +2,24 @@ using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Caching.Memory;
+using MMSERP.Api.Common;
 
 namespace MMSERP.Api.Middleware
 {
     /// <summary>
-    /// High-performance authorized GET response cache filter backed by IMemoryCache.
+    /// High-performance, strictly tenant-isolated authorized GET response cache filter backed by IMemoryCache.
     ///
-    /// Runs AFTER PermissionAuthorizationFilter so unauthenticated/unauthorized callers
-    /// are always rejected with 401/403 before the cache is ever consulted.
-    ///
-    /// Real-time consistency guarantee:
-    /// - Any successful mutating request (POST, PUT, PATCH, DELETE) immediately increments
-    ///   the controller's cache generation token (and Dashboard + lookup generations where
-    ///   applicable), so the very next GET fetches fresh data from SQL Server.
-    /// - Auth, Users, Roles, and AI controllers are strictly excluded.
-    /// - Callers can bypass cache at any time via `Cache-Control: no-cache` or `?noCache=true`.
+    /// Multi-tenant safety invariants:
+    /// - Every cache key, per-controller generation token, and lookup generation token is scoped
+    ///   strictly by the verified request TenantId so Tenant A can NEVER receive Tenant B's cached responses.
+    /// - Every cache entry sets Size = 1 so bounded MemoryCache SizeLimit prevents OOM at 100+ tenants.
+    /// - Unauthenticated / unresolved tenant requests bypass caching completely.
     /// </summary>
     public class ApiGetCacheFilter : IAsyncActionFilter
     {
         private readonly IMemoryCache _cache;
         private readonly ConcurrentDictionary<string, long> _controllerVersions = new(StringComparer.OrdinalIgnoreCase);
-        private long _globalLookupsVersion = 0;
+        private readonly ConcurrentDictionary<string, long> _tenantLookupsVersions = new(StringComparer.OrdinalIgnoreCase);
 
         private static readonly HashSet<string> ExcludedControllers = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -37,20 +34,22 @@ namespace MMSERP.Api.Middleware
             _cache = cache;
         }
 
-        private long GetVersion(string controllerName) =>
-            _controllerVersions.GetOrAdd(controllerName, 0);
+        private long GetVersion(string tenantId, string controllerName) =>
+            _controllerVersions.GetOrAdd($"{tenantId}:{controllerName}", 0);
 
-        private void InvalidateController(string controllerName)
+        private long GetLookupVersion(string tenantId) =>
+            _tenantLookupsVersions.GetOrAdd(tenantId, 0);
+
+        private void InvalidateController(string tenantId, string controllerName)
         {
-            _controllerVersions.AddOrUpdate(controllerName, 1, (_, current) => current + 1);
-            // Always refresh dashboard metrics/transactions after any write
-            _controllerVersions.AddOrUpdate("DashboardController", 1, (_, current) => current + 1);
+            _controllerVersions.AddOrUpdate($"{tenantId}:{controllerName}", 1, (_, current) => current + 1);
+            // Always refresh this tenant's dashboard metrics/transactions after any write
+            _controllerVersions.AddOrUpdate($"{tenantId}:DashboardController", 1, (_, current) => current + 1);
 
-            // If a Master table changed, bump global lookups version so transaction dropdowns stay fresh
             if (controllerName.EndsWith("MasterController", StringComparison.OrdinalIgnoreCase) ||
                 controllerName.Equals("NonStockableItemController", StringComparison.OrdinalIgnoreCase))
             {
-                Interlocked.Increment(ref _globalLookupsVersion);
+                _tenantLookupsVersions.AddOrUpdate(tenantId, 1, (_, current) => current + 1);
             }
         }
 
@@ -64,9 +63,18 @@ namespace MMSERP.Api.Middleware
             }
 
             var httpContext = context.HttpContext;
+            var tenantId = httpContext.RequestServices.GetService<ITenantContext>()?.TenantId;
+            if (string.IsNullOrWhiteSpace(tenantId))
+            {
+                // Fail-safe: never read or populate cache without a verified tenant context
+                await next();
+                return;
+            }
+
+            var normalizedTenant = tenantId.ToLowerInvariant();
             var method = httpContext.Request.Method;
 
-            // Handle mutations: execute action, then immediately invalidate controller cache on success
+            // Handle mutations: execute action, then immediately invalidate ONLY this tenant's cache
             if (HttpMethods.IsPost(method) ||
                 HttpMethods.IsPut(method) ||
                 HttpMethods.IsPatch(method) ||
@@ -80,7 +88,7 @@ namespace MMSERP.Api.Middleware
                         ?? httpContext.Response.StatusCode;
                     if (statusCode < 400)
                     {
-                        InvalidateController(controllerName);
+                        InvalidateController(normalizedTenant, controllerName);
                     }
                 }
                 return;
@@ -92,7 +100,6 @@ namespace MMSERP.Api.Middleware
                 return;
             }
 
-            // Respect explicit cache bypass
             var cacheControl = httpContext.Request.Headers.CacheControl.ToString();
             var noCacheQuery = httpContext.Request.Query["noCache"].ToString();
             if (cacheControl.Contains("no-cache", StringComparison.OrdinalIgnoreCase) ||
@@ -104,9 +111,9 @@ namespace MMSERP.Api.Middleware
 
             var path = httpContext.Request.Path.Value?.ToLowerInvariant() ?? string.Empty;
             var query = httpContext.Request.QueryString.Value?.ToLowerInvariant() ?? string.Empty;
-            var ctrlVersion = GetVersion(controllerName);
-            var lookupVersion = Interlocked.Read(ref _globalLookupsVersion);
-            var cacheKey = $"api_get:{controllerName}:v{ctrlVersion}:l{lookupVersion}:{path}{query}";
+            var ctrlVersion = GetVersion(normalizedTenant, controllerName);
+            var lookupVersion = GetLookupVersion(normalizedTenant);
+            var cacheKey = $"api_get:{normalizedTenant}:{controllerName}:v{ctrlVersion}:l{lookupVersion}:{path}{query}";
 
             if (_cache.TryGetValue(cacheKey, out object? cachedValue) && cachedValue != null)
             {
@@ -128,7 +135,7 @@ namespace MMSERP.Api.Middleware
                 _cache.Set(cacheKey, objResult.Value, new MemoryCacheEntryOptions
                 {
                     AbsoluteExpirationRelativeToNow = ttl,
-                    Size = null
+                    Size = 1
                 });
                 httpContext.Response.Headers["X-Cache"] = "MISS";
             }
@@ -136,13 +143,11 @@ namespace MMSERP.Api.Middleware
 
         private static TimeSpan ResolveTtl(string controllerName, string lowerPath)
         {
-            // Next-number / preview endpoints should stay very short so sequential codes stay fresh
             if (lowerPath.Contains("next") || lowerPath.Contains("preview"))
             {
                 return TimeSpan.FromSeconds(5);
             }
 
-            // Lookups, books, shades, and Master catalogs change infrequently
             if (lowerPath.Contains("/lookups") ||
                 lowerPath.Contains("/books") ||
                 lowerPath.Contains("/shades") ||
@@ -152,7 +157,6 @@ namespace MMSERP.Api.Middleware
                 return TimeSpan.FromSeconds(90);
             }
 
-            // Transaction lists, dashboard, details
             return TimeSpan.FromSeconds(30);
         }
     }

@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,16 +6,13 @@ namespace MMSERP.Api.Repositories
 {
     public class LocationMasterRepository : ILocationMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public LocationMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public LocationMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<IEnumerable<LocationMaster>> GetAllAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     Loc_Code AS LocCode, 
@@ -29,7 +26,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<LocationMaster?> GetByCodeAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     Loc_Code AS LocCode, 
@@ -43,14 +40,14 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetNextCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "SELECT ISNULL(MAX(Loc_Code), 0) + 1 FROM LocationMst;";
             return await connection.ExecuteScalarAsync<int>(sql);
         }
 
         public async Task<bool> CreateAsync(LocationMaster model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             if (model.LocCode <= 0)
             {
                 model.LocCode = await GetNextCodeAsync();
@@ -65,7 +62,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(int code, LocationMaster model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 UPDATE LocationMst 
                 SET Location = @LocName, 
@@ -83,7 +80,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "DELETE FROM LocationMst WHERE Loc_Code = @Code;";
             var rows = await connection.ExecuteAsync(sql, new { Code = code });
             return rows > 0;

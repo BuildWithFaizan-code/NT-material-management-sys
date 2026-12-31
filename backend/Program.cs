@@ -1,6 +1,6 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -13,6 +13,30 @@ using MMSERP.Api.Models;
 using MMSERP.Api.Repositories;
 using MMSERP.Api.Services;
 
+// ============================================================================
+// 0. Utility CLI Mode: --hash-password "<plain>" (for adding users to TenantRegistry.cs)
+// ============================================================================
+for (int i = 0; i < args.Length; i++)
+{
+    if (args[i] == "--hash-password")
+    {
+        if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+        {
+            Console.Error.WriteLine("Usage: dotnet run --project backend/MMSERP.Api.csproj -- --hash-password \"<password>\"");
+            return;
+        }
+        var plain = args[i + 1];
+        if (plain.Length < 10)
+        {
+            Console.Error.WriteLine("Error: Password must be at least 10 characters long.");
+            return;
+        }
+        var hash = BCrypt.Net.BCrypt.HashPassword(plain, workFactor: 11);
+        Console.WriteLine(hash);
+        return;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Load optional developer-local overrides (gitignored)
@@ -22,14 +46,6 @@ builder.Configuration.AddJsonFile(Path.Combine(builder.Environment.ContentRootPa
 // ============================================================================
 // 1. Secrets & Environment Validation
 // ============================================================================
-var dbConnectionString = DbConnectionHelper.ResolveConnectionString(builder.Configuration);
-try
-{
-    var builderCs = new SqlConnectionStringBuilder(dbConnectionString);
-    Console.WriteLine($"[DATABASE] Target DataSource: {builderCs.DataSource}, InitialCatalog: {builderCs.InitialCatalog}");
-}
-catch { }
-
 var jwtSigningKey = Environment.GetEnvironmentVariable("JWT_SIGNING_KEY")
     ?? builder.Configuration["JWT_SIGNING_KEY"];
 if (string.IsNullOrWhiteSpace(jwtSigningKey))
@@ -48,9 +64,13 @@ if (keyBytes.Length < 32)
 }
 
 // ============================================================================
-// 2. Caching, Controllers & JSON Options with Global Permission Filter
+// 2. Caching (Bounded for 100+ Tenants), Controllers & Global Filters
 // ============================================================================
-builder.Services.AddMemoryCache();
+builder.Services.AddMemoryCache(options =>
+{
+    // Cap cached entries so 100+ active tenants cannot exhaust memory on Render
+    options.SizeLimit = 8192;
+});
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<ApiGetCacheFilter>();
 
@@ -229,7 +249,7 @@ builder.Services.AddAuthentication(options =>
 });
 
 // ============================================================================
-// 6. Global Authorization Policy & Option A Development Bypass
+// 6. Global Authorization Policy (Strict Multi-Tenant Auth in All Environments)
 // ============================================================================
 builder.Services.AddAuthorization(options =>
 {
@@ -238,22 +258,20 @@ builder.Services.AddAuthorization(options =>
         .RequireAuthenticatedUser()
         .Build();
 
-    // Reusable AdminOnly policy protecting user management and role endpoints
+    // Reusable AdminOnly policy protecting user management and role endpoints (tenant's Default Admin only)
     options.AddPolicy("AdminOnly", policy =>
         policy.RequireAssertion(ctx =>
             string.Equals(ctx.User.FindFirst("isAdmin")?.Value, "true", StringComparison.OrdinalIgnoreCase)));
 });
 
-// Register Option A Development Bypass ONLY in Development environment
-if (builder.Environment.IsDevelopment())
-{
-    builder.Services.AddSingleton<IAuthorizationHandler, AllowAnonymousInDevelopmentHandler>();
-}
+// ============================================================================
+// 7. Dependency Injection - Multi-Tenant Infrastructure, Repositories & Services
+// ============================================================================
+builder.Services.AddSingleton<ITenantRegistry, TenantRegistryService>();
+builder.Services.AddSingleton<ITenantRbacBootstrapper, TenantRbacBootstrapper>();
+builder.Services.AddScoped<ITenantContext, TenantContext>();
+builder.Services.AddScoped<ITenantConnectionFactory, TenantConnectionFactory>();
 
-// ============================================================================
-// 7. Dependency Injection - Repositories & Services
-// ============================================================================
-builder.Services.AddScoped<IAuthRepository, AuthRepository>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
 builder.Services.AddScoped<IRolePermissionRepository, RolePermissionRepository>();
@@ -330,38 +348,11 @@ builder.Services.AddScoped<IMaterialReceiptService, MaterialReceiptService>();
 
 var app = builder.Build();
 
-// ============================================================================
-// 7.5 Consolidated One-Time Client Provisioning (CLI Flag or Environment Variable)
-// ============================================================================
-if (await HandleAdminProvisioningAsync(args, app.Services, app.Configuration, app.Logger))
-{
-    return;
-}
+// Eagerly initialize and validate ITenantRegistry on startup (fail-fast on duplicate IDs/usernames/bad hashes)
+var tenantRegistry = app.Services.GetRequiredService<ITenantRegistry>();
 
 // ============================================================================
-// 8. Production Startup Guard & Development Warning Logging
-// ============================================================================
-if (app.Environment.IsProduction())
-{
-    // Fail-fast guard: ensure bypass handler is NEVER registered in production
-    var handlers = app.Services.GetServices<IAuthorizationHandler>();
-    if (handlers.Any(h => h is AllowAnonymousInDevelopmentHandler))
-    {
-        throw new InvalidOperationException(
-            "FATAL SECURITY FAILURE: AllowAnonymousInDevelopmentHandler is registered in a PRODUCTION environment! " +
-            "Refusing to start.");
-    }
-}
-else if (app.Environment.IsDevelopment())
-{
-    var logger = app.Services.GetRequiredService<ILogger<Program>>();
-    logger.LogWarning("*******************************************************************************");
-    logger.LogWarning("⚠️  AUTH BYPASS ACTIVE — DEVELOPMENT ONLY — DO NOT DEPLOY THIS BUILD.  ⚠️");
-    logger.LogWarning("*******************************************************************************");
-}
-
-// ============================================================================
-// 8.5 Automated Security Guard: Reject Unauthorized [AllowAnonymous] Controllers
+// 8. Automated Security Guard: Reject Unauthorized [AllowAnonymous] Controllers
 // ============================================================================
 ValidateNoUnauthorizedAnonymousEndpoints();
 
@@ -381,292 +372,65 @@ app.UseRouting();
 app.UseCors("AllowFrontend"); // Placed after UseRouting so named policy applies to routed endpoints
 app.UseRateLimiter();
 app.UseAuthentication();
+app.UseMiddleware<TenantResolutionMiddleware>(); // Resolves ITenantContext strictly from verified JWT claims
 app.UseAuthorization();
 
 app.MapControllers();
 
-// Warm up SQL Server connection pool asynchronously on startup so the first user request is instant
-app.Lifetime.ApplicationStarted.Register(() =>
+// Public Liveness Check: never couples Render container health to a single remote RDP database
+app.MapGet("/api/health", (ITenantRegistry registry) =>
 {
-    _ = Task.Run(async () =>
+    return Results.Ok(new
     {
-        try
-        {
-            using var conn = new SqlConnection(dbConnectionString);
-            await conn.OpenAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT 1";
-            await cmd.ExecuteScalarAsync();
-        }
-        catch { /* Non-fatal warm-up */ }
+        status = "Healthy",
+        mode = "MultiTenant",
+        totalTenants = registry.TotalTenantCount,
+        configuredTenants = registry.ConfiguredTenantCount
     });
-});
-
-app.MapGet("/api/health", async (IConfiguration config, ILogger<Program> logger) =>
-{
-    var connStr = DbConnectionHelper.ResolveConnectionString(config);
-    try
-    {
-        using var conn = new SqlConnection(connStr);
-        await conn.OpenAsync();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT 1";
-        await cmd.ExecuteScalarAsync();
-        return Results.Ok(new { status = "Healthy" });
-    }
-    catch (Exception ex)
-    {
-        logger.LogError(ex, "Health check failed: database reachability check failed.");
-        return Results.Json(new { status = "Unhealthy" }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
 }).AllowAnonymous();
 
-app.Run();
-
-static async Task<bool> HandleAdminProvisioningAsync(string[] args, IServiceProvider services, IConfiguration configuration, ILogger logger)
+// Authenticated Tenant DB Reachability Check: pings ONLY the logged-in user's assigned database
+app.MapGet("/api/health/tenant", async (ITenantContext tenantContext, ITenantConnectionFactory dbFactory, ILogger<Program> logger) =>
 {
-    string? adminUsername = null;
-    string? adminEmail = null;
-    string? adminPassword = null;
-    bool isCliCommand = false;
-
-    // Check CLI argument: --provision-client or --provision-admin <username> <email> <password>
-    for (int i = 0; i < args.Length; i++)
+    var tenant = tenantContext.CurrentTenant;
+    if (tenant == null)
     {
-        if (args[i] == "--provision-client" || args[i] == "--provision-admin")
-        {
-            var flag = args[i];
-            isCliCommand = true;
-            if (i + 3 < args.Length)
-            {
-                adminUsername = args[i + 1];
-                adminEmail = args[i + 2];
-                adminPassword = args[i + 3];
-            }
-            else
-            {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine($"Error: {flag} requires 3 arguments: <username> <email> <password>");
-                Console.ResetColor();
-                return true; // Stop execution
-            }
-            break;
-        }
+        return Results.Json(ApiResponse<string>.Fail("No active tenant context."), statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    // Check environment variable fallback
-    if (string.IsNullOrWhiteSpace(adminPassword))
-    {
-        adminPassword = Environment.GetEnvironmentVariable("INITIAL_ADMIN_PASSWORD");
-        if (!string.IsNullOrWhiteSpace(adminPassword))
-        {
-            adminUsername = Environment.GetEnvironmentVariable("INITIAL_ADMIN_USERNAME") ?? "admin";
-            adminEmail = Environment.GetEnvironmentVariable("INITIAL_ADMIN_EMAIL") ?? "admin@newtechmms.com";
-        }
-    }
-
-    if (string.IsNullOrWhiteSpace(adminPassword))
-    {
-        return false; // No provisioning requested, continue regular startup
-    }
-
-    // Validate password complexity
-    if (adminPassword.Length < 10 || long.TryParse(adminPassword, out _))
-    {
-        const string errorMsg = "Provisioning error: Password must be at least 10 characters long and cannot be purely numeric.";
-        if (isCliCommand)
-        {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine(errorMsg);
-            Console.ResetColor();
-        }
-        else
-        {
-            logger.LogError(errorMsg);
-        }
-        return isCliCommand;
-    }
-
+    var sw = Stopwatch.StartNew();
     try
     {
-        var connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
-
-        // ====================================================================
-        // Step 1: Run 001_CreateAuthTables.sql (if not applied)
-        // Step 2: Run 002_CreateRolePermissionTables.sql (Phase 1)
-        // Step 3: Seed Actions & Modules
-        // ====================================================================
-        await RunDatabaseMigrationsAsync(connectionString, isCliCommand, logger);
-
-        // ====================================================================
-        // Step 4: Create or Update Initial Admin User
-        // ====================================================================
-        using var scope = services.CreateScope();
-        var authRepo = scope.ServiceProvider.GetRequiredService<IAuthRepository>();
-
-        var existing = await authRepo.GetUserByUsernameAsync(adminUsername!);
-        if (!isCliCommand && existing != null && existing.IsActive && existing.PasswordHash != "LOCKED_PENDING_PROVISIONING")
+        using var conn = dbFactory.CreateConnection();
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT DB_NAME();";
+        var dbName = (await cmd.ExecuteScalarAsync())?.ToString() ?? tenant.Database;
+        sw.Stop();
+        return Results.Ok(new
         {
-            var existsMsg = $"Admin user '{adminUsername}' already exists and is active. Skipping provisioning.";
-            logger.LogInformation(existsMsg);
-            return false;
-        }
-
-        var hash = BCrypt.Net.BCrypt.HashPassword(adminPassword, workFactor: 11);
-        int userId;
-
-        if (existing != null)
-        {
-            existing.PasswordHash = hash;
-            existing.IsActive = true;
-            existing.IsAdmin = true;
-            existing.RoleId = null; // Admins bypass permission system, RoleId is null
-            existing.MustChangePassword = false;
-            existing.FailedLoginCount = 0;
-            existing.LockedUntil = null;
-            await authRepo.UpdateUserAsync(existing);
-            await authRepo.UpdatePasswordAsync(existing.UserId, hash);
-            userId = existing.UserId;
-        }
-        else
-        {
-            var newUser = new User
-            {
-                Username = adminUsername!,
-                Email = adminEmail ?? $"{adminUsername}@newtechmms.com",
-                PasswordHash = hash,
-                IsActive = true,
-                IsAdmin = true,
-                RoleId = null,
-                MustChangePassword = false,
-                CreatedAt = DateTime.UtcNow
-            };
-            userId = await authRepo.CreateUserAsync(newUser);
-        }
-
-        await authRepo.WriteAuditLogAsync(new AuthAuditLog
-        {
-            UserId = userId,
-            EventType = "AdminProvisioned",
-            Success = true,
-            Detail = $"Initial admin user '{adminUsername}' provisioned via {(isCliCommand ? "CLI command" : "environment variable")}.",
-            Timestamp = DateTime.UtcNow
+            status = "Healthy",
+            tenantId = tenant.TenantId,
+            tenantName = tenant.DisplayName,
+            database = dbName,
+            latencyMs = sw.ElapsedMilliseconds
         });
-
-        var successMsg = $"Admin user '{adminUsername}' successfully provisioned with MustChangePassword = false, IsAdmin = true, RoleId = NULL.";
-        if (isCliCommand)
-        {
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine($"✔ {successMsg}");
-            Console.ResetColor();
-        }
-        else
-        {
-            logger.LogInformation(successMsg);
-        }
     }
     catch (Exception ex)
     {
-        var failMsg = $"Failed to provision admin and database: {ex.Message}";
-        if (isCliCommand)
+        sw.Stop();
+        logger.LogError(ex, "Tenant health check failed for tenant '{TenantId}' ({Database}).", tenant.TenantId, tenant.Database);
+        return Results.Json(new
         {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine(failMsg);
-            Console.ResetColor();
-        }
-        else
-        {
-            logger.LogError(ex, failMsg);
-        }
+            status = "Unhealthy",
+            tenantId = tenant.TenantId,
+            tenantName = tenant.DisplayName,
+            database = tenant.Database
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
+}).RequireAuthorization();
 
-    return isCliCommand;
-}
-
-static async Task RunDatabaseMigrationsAsync(string connectionString, bool isCli, ILogger logger)
-{
-    // Search possible locations for Scripts directory
-    var candidates = new[]
-    {
-        Path.Combine(AppContext.BaseDirectory, "Scripts"),
-        Path.Combine(Directory.GetCurrentDirectory(), "Scripts"),
-        Path.Combine(Directory.GetCurrentDirectory(), "backend", "Scripts")
-    };
-
-    var scriptsDir = candidates.FirstOrDefault(Directory.Exists);
-    if (scriptsDir == null)
-    {
-        throw new DirectoryNotFoundException("Scripts directory could not be located in application base or working directories.");
-    }
-
-    var migrationFiles = new[]
-    {
-        "001_CreateAuthTables.sql",
-        "002_CreateRolePermissionTables.sql"
-    };
-
-    using var connection = new SqlConnection(connectionString);
-    await connection.OpenAsync();
-
-    foreach (var file in migrationFiles)
-    {
-        var filePath = Path.Combine(scriptsDir, file);
-        if (!File.Exists(filePath))
-        {
-            throw new FileNotFoundException($"Migration script '{file}' not found at path '{filePath}'.");
-        }
-
-        var scriptContent = await File.ReadAllTextAsync(filePath);
-        // Split on SQL Server GO batches
-        var batches = Regex.Split(scriptContent, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-
-        foreach (var rawBatch in batches)
-        {
-            var batch = rawBatch.Trim();
-            if (string.IsNullOrWhiteSpace(batch)) continue;
-
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = batch;
-            cmd.CommandTimeout = 60;
-            await cmd.ExecuteNonQueryAsync();
-        }
-
-        var msg = $"Migration script '{file}' executed successfully.";
-        if (isCli)
-        {
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine($"✔ {msg}");
-            Console.ResetColor();
-        }
-        else
-        {
-            logger.LogInformation(msg);
-        }
-    }
-
-    // Confirm modules and actions seeded
-    using (var verifyCmd = connection.CreateCommand())
-    {
-        verifyCmd.CommandText = "SELECT COUNT(*) FROM Modules; SELECT COUNT(*) FROM Actions;";
-        using var reader = await verifyCmd.ExecuteReaderAsync();
-        int moduleCount = 0;
-        int actionCount = 0;
-        if (await reader.ReadAsync()) moduleCount = reader.GetInt32(0);
-        if (await reader.NextResultAsync() && await reader.ReadAsync()) actionCount = reader.GetInt32(0);
-
-        var seedMsg = $"Database seed confirmed: {moduleCount} Modules, {actionCount} Actions active in system.";
-        if (isCli)
-        {
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine($"✔ {seedMsg}");
-            Console.ResetColor();
-        }
-        else
-        {
-            logger.LogInformation(seedMsg);
-        }
-    }
-}
+app.Run();
 
 static void ValidateNoUnauthorizedAnonymousEndpoints()
 {

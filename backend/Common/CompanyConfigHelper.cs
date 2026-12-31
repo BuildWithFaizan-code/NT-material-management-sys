@@ -6,44 +6,44 @@ namespace MMSERP.Api.Common
     public static class CompanyConfigHelper
     {
         private const string DefaultCompanyName = "NEWTECHINFOSOL";
+        private const string DefaultLocationCode = "NT_MMS";
 
         /// <summary>
-        /// Reads COMPANY_NAME from environment variable or configuration.
-        /// Falls back to default 'NEWTECHINFOSOL' if not explicitly configured
-        /// to ensure transactions and DAYBOOK audit logging never crash.
+        /// Resolves the active tenant's CompanyName first (from verified JWT tenant context),
+        /// falling back to environment/config only if called outside a tenant context.
         /// </summary>
         public static string ResolveCompanyName(IConfiguration configuration)
         {
+            var tenantCompany = TenantAmbient.Current?.CompanyName;
+            if (!string.IsNullOrWhiteSpace(tenantCompany))
+            {
+                return tenantCompany.Trim();
+            }
+
             var companyName = Environment.GetEnvironmentVariable("COMPANY_NAME")
                 ?? configuration["COMPANY_NAME"]
                 ?? configuration["CompanyName"];
 
-            if (string.IsNullOrWhiteSpace(companyName))
-            {
-                return DefaultCompanyName;
-            }
-
-            return companyName.Trim();
+            return string.IsNullOrWhiteSpace(companyName) ? DefaultCompanyName : companyName.Trim();
         }
 
-        private const string DefaultLocationCode = "LWHL26_SQL";
-
         /// <summary>
-        /// Reads LOCATION_CODE from environment variable or configuration.
-        /// Falls back to default 'LWHL26_SQL' if not explicitly configured.
+        /// Resolves the active tenant's LocationCode (DB tag) first (from verified JWT tenant context),
+        /// falling back to environment/config only if called outside a tenant context.
         /// </summary>
         public static string ResolveLocationCode(IConfiguration configuration)
         {
+            var tenantLocation = TenantAmbient.Current?.LocationCode;
+            if (!string.IsNullOrWhiteSpace(tenantLocation))
+            {
+                return tenantLocation.Trim();
+            }
+
             var locCode = Environment.GetEnvironmentVariable("LOCATION_CODE")
                 ?? configuration["LOCATION_CODE"]
                 ?? configuration["LocationCode"];
 
-            if (string.IsNullOrWhiteSpace(locCode))
-            {
-                return DefaultLocationCode;
-            }
-
-            return locCode.Trim();
+            return string.IsNullOrWhiteSpace(locCode) ? DefaultLocationCode : locCode.Trim();
         }
     }
 }

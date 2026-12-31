@@ -13,16 +13,16 @@ namespace MMSERP.Api.Repositories
 {
     public class IndentApprovalRepository : IIndentApprovalRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly IConfiguration _configuration;
 
-        public IndentApprovalRepository(IConfiguration configuration)
+        public IndentApprovalRepository(ITenantConnectionFactory dbFactory, IConfiguration configuration)
         {
+            _dbFactory = dbFactory;
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
         }
 
-        private IDbConnection CreateConnection() => new SqlConnection(_connectionString);
+        private IDbConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task<IndentApprovalLookupsDto> GetLookupsAsync()
         {

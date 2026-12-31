@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,16 +6,13 @@ namespace MMSERP.Api.Repositories
 {
     public class OperationMasterRepository : IOperationMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public OperationMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public OperationMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<IEnumerable<OperationMasterDto>> GetAllAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     OM_CODE AS OmCode, 
@@ -30,7 +27,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<OperationMasterDto?> GetByCodeAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     OM_CODE AS OmCode, 
@@ -45,14 +42,14 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetNextCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "SELECT ISNULL(MAX(OM_CODE), 0) + 1 FROM OPERATION_MST;";
             return await connection.ExecuteScalarAsync<int>(sql);
         }
 
         public async Task<bool> CreateAsync(CreateOperationDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             if (model.OmCode <= 0)
             {
                 model.OmCode = await GetNextCodeAsync();
@@ -67,7 +64,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(int code, CreateOperationDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 UPDATE OPERATION_MST 
                 SET OM_DESC = @OmDesc, 
@@ -85,7 +82,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(int code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "DELETE FROM OPERATION_MST WHERE OM_CODE = @Code;";
             var rows = await connection.ExecuteAsync(sql, new { Code = code });
             return rows > 0;

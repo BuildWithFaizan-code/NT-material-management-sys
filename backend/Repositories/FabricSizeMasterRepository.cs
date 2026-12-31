@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,12 +6,9 @@ namespace MMSERP.Api.Repositories
 {
     public class FabricSizeMasterRepository : IFabricSizeMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public FabricSizeMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public FabricSizeMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<IEnumerable<FabricSizeMasterDto>> GetAllAsync()
         {
@@ -19,7 +16,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var items = await connection.QueryAsync<FabricSizeMasterDto>(sql);
                 if (items != null && items.Any())
                 {
@@ -40,7 +37,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 return await connection.ExecuteScalarAsync<int>(sql);
             }
             catch
@@ -56,7 +53,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var rows = await connection.ExecuteAsync(sql, item);
                 return rows > 0;
             }
@@ -72,7 +69,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var rows = await connection.ExecuteAsync(sql, item);
                 return rows > 0;
             }
@@ -88,7 +85,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var rows = await connection.ExecuteAsync(sql, new { SizeCode = sizeCode });
                 return rows > 0;
             }

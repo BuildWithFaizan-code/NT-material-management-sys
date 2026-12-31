@@ -281,7 +281,9 @@ class _LargeScreenLayoutState extends State<LargeScreenLayout> {
       case 7:
         return const DownloadPage(key: ValueKey('download_page'));
       case 8:
-        return const UserManagementPage(key: ValueKey('user_management_page'));
+        return (AuthService.instance.currentUser?.isAdmin ?? false)
+            ? const UserManagementPage(key: ValueKey('user_management_page'))
+            : const DashboardPage(key: ValueKey('default_dashboard'));
       default:
         return const DashboardPage(key: ValueKey('default_dashboard'));
     }

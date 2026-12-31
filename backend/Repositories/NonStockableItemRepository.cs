@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,16 +6,13 @@ namespace MMSERP.Api.Repositories
 {
     public class NonStockableItemRepository : INonStockableItemRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public NonStockableItemRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public NonStockableItemRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<NonStockableDropdownsDto> GetDropdownsAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string unitsSql = "SELECT UNIT_NAME AS UnitName, UNIT_CODE AS UnitCode FROM UNITMST ORDER BY UNIT_NAME;";
             const string taxSql = "SELECT TAX_NAME AS TaxName, TAX_CODE AS TaxCode FROM TAX_SLAB_MST ORDER BY TAX_NAME;";
 
@@ -83,7 +80,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<UnassignedItemDto>> GetUnassignedItemsAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     IM.I_CODE AS ICode, 
@@ -101,7 +98,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<NonStockableItemDto>> GetAllAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     NST.I_Code AS ICode, 
@@ -121,7 +118,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<NonStockableItemDto?> GetByCodeAsync(string code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     NST.I_Code AS ICode, 
@@ -141,7 +138,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> SaveAsync(SaveNonStockableItemDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string checkSql = "SELECT COUNT(1) FROM NONSTKITM WHERE I_Code = @ICode;";
             var exists = await connection.ExecuteScalarAsync<int>(checkSql, new { ICode = model.ICode }) > 0;
 
@@ -170,7 +167,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(string code)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "DELETE FROM NONSTKITM WHERE I_Code = @ICode;";
             var rows = await connection.ExecuteAsync(sql, new { ICode = code });
             return rows > 0;

@@ -10,6 +10,7 @@ import '../pages/project_master_page.dart';
 
 import '../pages/placeholder_module_pages.dart';
 import '../pages/user_management_page.dart';
+import '../services/auth_service.dart';
 
 class SmallScreenLayout extends StatelessWidget {
   final LayoutState layoutState;
@@ -67,7 +68,9 @@ class SmallScreenLayout extends StatelessWidget {
       case 7:
         return const DownloadPage();
       case 8:
-        return const UserManagementPage();
+        return (AuthService.instance.currentUser?.isAdmin ?? false)
+            ? const UserManagementPage()
+            : const DashboardPage();
       default:
         return const DashboardPage();
     }

@@ -6,8 +6,7 @@ namespace MMSERP.Api.Repositories
     {
         Task<IEnumerable<UserManagementItemDto>> GetAllUsersAsync();
         Task<UserManagementItemDto?> GetUserByIdAsync(int userId);
-        Task<bool> UpdateUserAsync(int userId, string email, int? roleId, bool isActive);
-        Task<bool> SetUserActiveStatusAsync(int userId, bool isActive);
-        Task<bool> DeleteUserAsync(int userId);
+        Task<bool> UpdateUserRoleAndStatusAsync(int userId, int? roleId, bool isActive, int updatedBy);
+        Task<bool> SetUserActiveStatusAsync(int userId, bool isActive, int updatedBy);
     }
 }

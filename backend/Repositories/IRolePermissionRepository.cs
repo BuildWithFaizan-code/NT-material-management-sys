@@ -10,6 +10,7 @@ namespace MMSERP.Api.Repositories
         Task<IEnumerable<ActionItem>> GetAllActionsAsync();
         Task<HashSet<(int ModuleId, int ActionId)>> GetRolePermissionsAsync(int roleId);
         Task<int?> GetUserRoleIdAsync(int userId);
+        Task<bool> IsUserActiveAsync(int userId);
         Task<IEnumerable<Role>> GetRolesAsync();
         Task<Role?> GetRoleByIdAsync(int roleId);
         Task<Role?> GetRoleByNameAsync(string roleName);

@@ -1,24 +1,36 @@
+using System.Collections.Concurrent;
 using Dapper;
 using Microsoft.Data.SqlClient;
+using MMSERP.Api.Common;
 using MMSERP.Api.Models;
 
 namespace MMSERP.Api.Repositories
 {
     public class BookMasterRepository : IBookMasterRepository
     {
-        private readonly string _connectionString;
+        private static readonly ConcurrentDictionary<string, bool> _migratedTenants = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ITenantConnectionFactory _dbFactory;
 
-        public BookMasterRepository(IConfiguration configuration)
+        public BookMasterRepository(ITenantConnectionFactory dbFactory)
         {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-            EnsureColumnsExist();
+            _dbFactory = dbFactory;
         }
 
-        private void EnsureColumnsExist()
+        private SqlConnection CreateConnection()
+        {
+            var tenantId = _dbFactory.TenantId;
+            if (!_migratedTenants.ContainsKey(tenantId))
+            {
+                EnsureColumnsExist(tenantId);
+            }
+            return _dbFactory.CreateConnection();
+        }
+
+        private void EnsureColumnsExist(string tenantId)
         {
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 const string migrationSql = @"
                     IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('BOOKMST') AND name = 'GRN')
                         ALTER TABLE BOOKMST ADD GRN NVARCHAR(50) NULL;
@@ -29,6 +41,7 @@ namespace MMSERP.Api.Repositories
                     IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('BOOKMST') AND name = 'JOB_RECEIPT')
                         ALTER TABLE BOOKMST ADD JOB_RECEIPT NVARCHAR(50) NULL;";
                 connection.Execute(migrationSql);
+                _migratedTenants[tenantId] = true;
             }
             catch
             {
@@ -38,7 +51,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<BookMasterSummaryDto>> GetAllBooksAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             const string sql = @"
                 SELECT DISTINCT 
                     BOOK_CODE AS BookCode, 
@@ -54,7 +67,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<BookDetailDto>> GetAllBooksWithDetailsAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             const string booksSql = @"
                 SELECT 
                     BOOK_CODE AS BookCode, 
@@ -94,7 +107,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<BookDetailDto?> GetBookDetailsAsync(int bookCode)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             const string bookSql = @"
                 SELECT 
                     BOOK_CODE AS BookCode, 
@@ -125,7 +138,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<CategoryDto>> GetAvailableCategoriesAsync(int bookCode)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             const string sql = @"
                 SELECT 
                     CAT_CODE AS CatCode, 
@@ -140,14 +153,14 @@ namespace MMSERP.Api.Repositories
 
         public async Task<int> GetNextBookCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             const string sql = "SELECT ISNULL(MAX(BOOK_CODE), 0) + 1 FROM BOOKMST;";
             return await connection.ExecuteScalarAsync<int>(sql);
         }
 
         public async Task<bool> SaveBookAsync(BookSaveDto model)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync();
             using var transaction = connection.BeginTransaction();
 
@@ -222,7 +235,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteBookAsync(int bookCode)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync();
             using var transaction = connection.BeginTransaction();
 

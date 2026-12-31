@@ -1,25 +1,29 @@
+﻿using System.Collections.Concurrent;
 using Dapper;
 using Microsoft.Data.SqlClient;
+using MMSERP.Api.Common;
 using MMSERP.Api.Models;
 
 namespace MMSERP.Api.Repositories
 {
     public class MainGroupMasterRepository : IMainGroupMasterRepository
     {
-        private readonly string _connectionString;
+        private static readonly ConcurrentDictionary<string, bool> _verifiedTenants = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ITenantConnectionFactory _dbFactory;
 
-        public MainGroupMasterRepository(IConfiguration configuration)
+        public MainGroupMasterRepository(ITenantConnectionFactory dbFactory)
         {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-            
-            EnsureTableCreated();
+            _dbFactory = dbFactory;
         }
 
         private void EnsureTableCreated()
         {
+            var tenantId = _dbFactory.TenantId;
+            if (_verifiedTenants.ContainsKey(tenantId)) return;
+
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 const string sql = @"
                     IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'WIPMST')
                     BEGIN
@@ -30,6 +34,7 @@ namespace MMSERP.Api.Repositories
                         );
                     END";
                 connection.Execute(sql);
+                _verifiedTenants[tenantId] = true;
             }
             catch
             {
@@ -39,7 +44,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<IEnumerable<MainGroupMasterDto>> GetAllAsync(string? searchTerm = null)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     WIP_CODE AS WipCode, 
@@ -54,7 +59,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<MainGroupMasterDto?> GetByCodeAsync(string wipCode)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT 
                     WIP_CODE AS WipCode, 
@@ -68,7 +73,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> InsertAsync(MainGroupMasterDto dto)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 INSERT INTO WIPMST (
                     WIP_CODE, 
@@ -86,7 +91,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(MainGroupMasterDto dto)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 UPDATE WIPMST 
                 SET 
@@ -100,7 +105,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> DeleteAsync(string wipCode)
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = "DELETE FROM WIPMST WHERE WIP_CODE = @WipCode;";
             var rows = await connection.ExecuteAsync(sql, new { WipCode = wipCode });
             return rows > 0;
@@ -108,7 +113,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<string> GetNextCodeAsync()
         {
-            using var connection = new SqlConnection(_connectionString);
+            using var connection = _dbFactory.CreateConnection();
             const string sql = @"
                 SELECT ISNULL(MAX(CASE WHEN ISNUMERIC(WIP_CODE) = 1 THEN CAST(WIP_CODE AS BIGINT) ELSE 0 END), 0) + 1 
                 FROM WIPMST;";

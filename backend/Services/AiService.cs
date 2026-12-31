@@ -207,7 +207,7 @@ namespace MMSERP.Api.Services
                        "NT-MMS enforces strict Role-Based Access Control (RBAC):\n\n" +
                        "• **Admins (`IsAdmin = true`)**: Possess full operational bypass across all modules.\n" +
                        "• **Standard Roles**: Permissions are granted per module for 4 actions: **View** (GET), **Add** (POST), **Update** (PUT), and **Delete** (DELETE).\n" +
-                       "• **Audit Trail**: Every role change is logged in `PermissionAuditLog`, and logins in `AuthAuditLog`.\n\n" +
+                       "• **Audit Trail**: Every role permission change is logged per tenant in `PermissionAuditLog`, and login accounts are managed centrally.\n\n" +
                        "👉 Administrators can configure permissions in **User Management ➔ Roles & Permissions**.";
             }
 

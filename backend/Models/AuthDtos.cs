@@ -11,7 +11,10 @@ namespace MMSERP.Api.Models
         int UserId,
         string Username,
         string Email,
-        bool IsAdmin
+        bool IsAdmin,
+        string? TenantId = null,
+        string? TenantName = null,
+        string? Database = null
     );
 
     public record LoginResponse(

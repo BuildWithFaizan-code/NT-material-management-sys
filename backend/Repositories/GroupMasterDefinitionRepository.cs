@@ -12,14 +12,14 @@ namespace MMSERP.Api.Repositories
 {
     public class GroupMasterDefinitionRepository : IGroupMasterDefinitionRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public GroupMasterDefinitionRepository(IConfiguration configuration)
+        public GroupMasterDefinitionRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory)
         {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
         }
 
-        private IDbConnection CreateConnection() => new SqlConnection(_connectionString);
+        private IDbConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task EnsureTablesCreatedAsync()
         {

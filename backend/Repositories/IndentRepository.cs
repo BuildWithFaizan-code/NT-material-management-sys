@@ -14,20 +14,18 @@ namespace MMSERP.Api.Repositories
 {
     public class IndentRepository : IIndentRepository
     {
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly IConfiguration _configuration;
         private readonly ILogger<IndentRepository> _logger;
 
-        public IndentRepository(IConfiguration configuration, ILogger<IndentRepository> logger)
+        public IndentRepository(ITenantConnectionFactory dbFactory, IConfiguration configuration, ILogger<IndentRepository> logger)
         {
+            _dbFactory = dbFactory;
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        private IDbConnection CreateConnection()
-        {
-            var connStr = DbConnectionHelper.ResolveConnectionString(_configuration);
-            return new SqlConnection(connStr);
-        }
+        private IDbConnection CreateConnection() => _dbFactory.CreateConnection();
 
         public async Task<IndentLookupsDto> GetLookupsAsync()
         {

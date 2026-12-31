@@ -14,16 +14,16 @@ namespace MMSERP.Api.Repositories
 {
     public class StockTransferRepository : IStockTransferRepository
     {
-        private readonly string _connectionString;
+        private readonly ITenantConnectionFactory _dbFactory;
         private readonly ILogger<StockTransferRepository> _logger;
 
-        public StockTransferRepository(IConfiguration configuration, ILogger<StockTransferRepository> logger)
+        public StockTransferRepository(ITenantConnectionFactory dbFactory, ILogger<StockTransferRepository> logger)
         {
-            _connectionString = DbConnectionHelper.ResolveConnectionString(configuration);
+            _dbFactory = dbFactory;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        private SqlConnection CreateConnection() => new(_connectionString);
+        private SqlConnection CreateConnection() => _dbFactory.CreateConnection();
 
         private static string GetPrefixForMode(string? issueMode)
         {

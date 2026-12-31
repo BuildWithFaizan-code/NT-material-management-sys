@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using MMSERP.Api.Models;
 
@@ -6,12 +6,9 @@ namespace MMSERP.Api.Repositories
 {
     public class GradeMasterRepository : IGradeMasterRepository
     {
-        private readonly string _connectionString;
+        private readonly MMSERP.Api.Common.ITenantConnectionFactory _dbFactory;
 
-        public GradeMasterRepository(IConfiguration configuration)
-        {
-            _connectionString = MMSERP.Api.Common.DbConnectionHelper.ResolveConnectionString(configuration);
-        }
+        public GradeMasterRepository(MMSERP.Api.Common.ITenantConnectionFactory dbFactory) { _dbFactory = dbFactory; }
 
         public async Task<IEnumerable<GradeMasterDto>> GetAllAsync()
         {
@@ -24,7 +21,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var items = await connection.QueryAsync<GradeMasterDto>(sql);
                 if (items != null && items.Any())
                 {
@@ -47,7 +44,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var srl = await connection.ExecuteScalarAsync<int>(sql);
                 return srl > 0 ? srl : 1;
             }
@@ -61,7 +58,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> InsertAsync(GradeMasterDto item)
         {
-            // ── Duplicate-code guard ─────────────────────────────────────────
+            // â”€â”€ Duplicate-code guard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             const string checkSql = @"
                 SELECT COUNT(1) FROM PKGRADE
                 WHERE UPPER(LTRIM(RTRIM(PGRD_CODE))) = UPPER(LTRIM(RTRIM(@GradeCode)));";
@@ -76,7 +73,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 await connection.OpenAsync();
 
                 // Check for duplicate before inserting
@@ -107,7 +104,7 @@ namespace MMSERP.Api.Repositories
 
         public async Task<bool> UpdateAsync(GradeMasterDto item)
         {
-            // ── Duplicate-code guard (exclude the row being updated) ──────────
+            // â”€â”€ Duplicate-code guard (exclude the row being updated) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             const string checkSql = @"
                 SELECT COUNT(1) FROM PKGRADE
                 WHERE UPPER(LTRIM(RTRIM(PGRD_CODE))) = UPPER(LTRIM(RTRIM(@GradeCode)))
@@ -120,7 +117,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 await connection.OpenAsync();
 
                 // Check for duplicate (another row with same code)
@@ -149,7 +146,7 @@ namespace MMSERP.Api.Repositories
 
             try
             {
-                using var connection = new SqlConnection(_connectionString);
+                using var connection = _dbFactory.CreateConnection();
                 var rows = await connection.ExecuteAsync(sql, new { GradeSrl = gradeSrl });
                 return rows > 0;
             }

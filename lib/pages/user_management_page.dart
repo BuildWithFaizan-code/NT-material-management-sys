@@ -86,14 +86,8 @@ class _UserManagementPageState extends State<UserManagementPage> {
     }
   }
 
-  void _startAddUser() {
-    setState(() {
-      _editingUser = null;
-      _activeTabIndex = 1;
-    });
-  }
-
   void _startEditUser(UserManagementItem user) {
+    if (user.isAdmin) return;
     setState(() {
       _editingUser = user;
       _activeTabIndex = 1;
@@ -145,77 +139,6 @@ class _UserManagementPageState extends State<UserManagementPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Failed to update status: $e'), backgroundColor: Colors.redAccent),
       );
-    }
-  }
-
-  Future<void> _confirmDeleteUser(UserManagementItem user) async {
-    final currentAdminId = AuthService.instance.currentUser?.userId;
-    if (user.userId == currentAdminId) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('You cannot delete your own administrative account.')),
-      );
-      return;
-    }
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.red.shade50,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent, size: 22),
-            ),
-            const SizedBox(width: 12),
-            const Text('Delete User Account', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-          ],
-        ),
-        content: Text(
-          'Are you sure you want to permanently remove "${user.username}" (${user.email})?\n\n'
-          'All active sessions for this account will be revoked immediately and permissions will be deleted.',
-          style: const TextStyle(fontSize: 13, height: 1.5, color: Color(0xFF475569)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B))),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            child: const Text('Delete Permanently'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true && mounted) {
-      try {
-        await UserManagementService.deleteUser(user.userId);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('User "${user.username}" has been removed.'),
-              backgroundColor: AppColors.primaryColor,
-            ),
-          );
-          _loadUsers();
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to delete user: $e'), backgroundColor: Colors.redAccent),
-          );
-        }
-      }
     }
   }
 
@@ -379,13 +302,9 @@ class _UserManagementPageState extends State<UserManagementPage> {
   }
 
   // ============================================================================
-  // Browser Tab Bar (Matching Visual Language of Image 1, Horizontally Scrollable)
+  // Browser Tab Bar (Shows Edit Role tab ONLY when editing an assigned user)
   // ============================================================================
   Widget _buildBrowserTabBar() {
-    final addTabLabel = _editingUser != null
-        ? 'Edit User (${_editingUser!.username})'
-        : 'Add User';
-
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24),
       decoration: const BoxDecoration(
@@ -405,12 +324,14 @@ class _UserManagementPageState extends State<UserManagementPage> {
               label: 'Manage Users',
               icon: Icons.manage_accounts_outlined,
             ),
-            const SizedBox(width: 8),
-            _buildBrowserTab(
-              index: 1,
-              label: addTabLabel,
-              icon: _editingUser != null ? Icons.edit_note_rounded : Icons.person_add_alt_1_outlined,
-            ),
+            if (_editingUser != null) ...[
+              const SizedBox(width: 8),
+              _buildBrowserTab(
+                index: 1,
+                label: 'Edit Role (${_editingUser!.username})',
+                icon: Icons.edit_note_rounded,
+              ),
+            ],
           ],
         ),
       ),
@@ -673,20 +594,10 @@ class _UserManagementPageState extends State<UserManagementPage> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Switch to the "Add User" tab to provision a new user account.',
+              'User accounts are provisioned centrally by your system administrator.',
               style: GoogleFonts.plusJakartaSans(
                 color: const Color(0xFF94A3B8),
                 fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: _startAddUser,
-              icon: const Icon(Icons.person_add_alt_1_outlined, size: 16),
-              label: const Text('Add User'),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF4F46E5),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
             ),
           ],
@@ -979,58 +890,63 @@ class _UserManagementPageState extends State<UserManagementPage> {
             ),
           ),
 
-          // 6. Action Buttons (Clean fixed width 120, compact, guaranteed ZERO overflow)
+          // 6. Action Buttons (Default Admin can manage roles & status of standard users; create/delete disabled)
           SizedBox(
             width: 120,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                // Edit (Switches to Tab 1 with this user loaded)
-                IconButton(
-                  icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF4F46E5)),
-                  tooltip: 'Edit User & Permissions',
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  onPressed: () => _startEditUser(user),
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFFEEF2FF),
-                    padding: const EdgeInsets.all(6),
-                  ),
-                ),
-                const SizedBox(width: 6),
+            child: user.isAdmin
+                ? Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Text(
+                        'Protected',
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF64748B),
+                        ),
+                      ),
+                    ),
+                  )
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Edit Role & Permissions
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFF4F46E5)),
+                        tooltip: 'Assign Role & Permissions',
+                        padding: const EdgeInsets.all(6),
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        onPressed: () => _startEditUser(user),
+                        style: IconButton.styleFrom(
+                          backgroundColor: const Color(0xFFEEF2FF),
+                          padding: const EdgeInsets.all(6),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
 
-                // Suspend / Activate
-                IconButton(
-                  icon: Icon(
-                    user.isActive ? Icons.block_outlined : Icons.check_circle_outline_rounded,
-                    size: 16,
-                    color: user.isActive ? Colors.orange.shade800 : AppColors.success,
+                      // Suspend / Activate
+                      IconButton(
+                        icon: Icon(
+                          user.isActive ? Icons.block_outlined : Icons.check_circle_outline_rounded,
+                          size: 16,
+                          color: user.isActive ? Colors.orange.shade800 : AppColors.success,
+                        ),
+                        tooltip: user.isActive ? 'Suspend Account' : 'Activate Account',
+                        padding: const EdgeInsets.all(6),
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        onPressed: () => _toggleUserStatus(user),
+                        style: IconButton.styleFrom(
+                          backgroundColor: (user.isActive ? Colors.orange : Colors.green).shade50,
+                          padding: const EdgeInsets.all(6),
+                        ),
+                      ),
+                    ],
                   ),
-                  tooltip: user.isActive ? 'Suspend Account' : 'Activate Account',
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  onPressed: () => _toggleUserStatus(user),
-                  style: IconButton.styleFrom(
-                    backgroundColor: (user.isActive ? Colors.orange : Colors.green).shade50,
-                    padding: const EdgeInsets.all(6),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Delete
-                IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
-                  tooltip: 'Delete Account',
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  onPressed: () => _confirmDeleteUser(user),
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.red.shade50,
-                    padding: const EdgeInsets.all(6),
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
       ),

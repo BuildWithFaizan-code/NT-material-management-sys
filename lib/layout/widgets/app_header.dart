@@ -1100,27 +1100,53 @@ class _AnimativeAdminProfileState extends State<_AnimativeAdminProfile>
                       ],
                     ),
                     const SizedBox(height: 1.5),
-                    // Written corporate capsule badge
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 5.5, vertical: 1.5),
-                      decoration: BoxDecoration(
-                        color: (AuthService.instance.currentUser?.isAdmin ?? false)
-                            ? const Color(0xFF0F172A)
-                            : const Color(0xFF2563EB),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        (AuthService.instance.currentUser?.isAdmin ?? false)
-                            ? 'ADMIN'
-                            : 'STAFF',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.6,
+                    // Written corporate capsule badge + connected tenant badge
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5.5, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: (AuthService.instance.currentUser?.isAdmin ?? false)
+                                ? const Color(0xFF0F172A)
+                                : const Color(0xFF2563EB),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            (AuthService.instance.currentUser?.isAdmin ?? false)
+                                ? 'ADMIN'
+                                : 'STAFF',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
                         ),
-                      ),
+                        if ((AuthService.instance.currentUser?.tenantName ?? '').isNotEmpty) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5.5, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFECFDF5),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: const Color(0xFFA7F3D0)),
+                            ),
+                            child: Text(
+                              AuthService.instance.currentUser!.tenantName!.toUpperCase(),
+                              style: const TextStyle(
+                                color: Color(0xFF065F46),
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
