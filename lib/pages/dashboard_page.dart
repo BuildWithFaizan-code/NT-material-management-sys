@@ -246,9 +246,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ),
       _GradientKpiCard(
         title: 'Procurement Volume',
-        value: metrics.procurementTotal >= 1000
-            ? '₹${(metrics.procurementTotal / 1000).toStringAsFixed(1)}K'
-            : '₹${metrics.procurementTotal.toStringAsFixed(0)}',
+        value: _formatCurrencyCompact(metrics.procurementTotal),
         trend: '+12.6% vs target',
         subtitle: 'Current requisition value',
         icon: Icons.shopping_bag_outlined,
@@ -460,15 +458,20 @@ class _GradientKpiCard extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        title,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.90),
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.2,
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.90),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.2,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         width: 32,
                         height: 32,
@@ -483,14 +486,20 @@ class _GradientKpiCard extends StatelessWidget {
                     ],
                   ),
 
-                  // Large Bold Metric
-                  Text(
-                    value,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
+                  // Large Bold Metric (single-line auto-fit to prevent overflow)
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.5,
+                      ),
                     ),
                   ),
 
@@ -2367,6 +2376,17 @@ final List<_MacroData> _initialMacros = [
   const _MacroData(icon: Icons.business_rounded, label: 'Vendor Master'),
   const _MacroData(icon: Icons.verified_rounded, label: 'Quality Check'),
 ];
+
+String _formatCurrencyCompact(double amount) {
+  final sign = amount < 0 ? '-' : '';
+  final abs = amount.abs();
+  if (abs >= 1e12) return '$sign₹${(abs / 1e12).toStringAsFixed(2)}T';
+  if (abs >= 1e9) return '$sign₹${(abs / 1e9).toStringAsFixed(2)}B';
+  if (abs >= 1e7) return '$sign₹${(abs / 1e7).toStringAsFixed(2)}Cr';
+  if (abs >= 1e5) return '$sign₹${(abs / 1e5).toStringAsFixed(2)}L';
+  if (abs >= 1e3) return '$sign₹${(abs / 1e3).toStringAsFixed(1)}K';
+  return '$sign₹${abs.toStringAsFixed(0)}';
+}
 
 final MetricsDto _defaultMetrics = MetricsDto(
   activeStocks: 677,
